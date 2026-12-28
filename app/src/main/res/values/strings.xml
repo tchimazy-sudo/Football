@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name">Rondo Yard</string>
+    <string name="title_home_mode_rondo">Man in the Middle</string>
+    <string name="subtitle_home_mode_rondo">Keep the ball off him, or you go in.</string>
+    <string name="title_home_mode_four_posts">Four Posts</string>
+    <string name="subtitle_home_mode_four_posts">Guard your post</string>
+    <string name="label_locked">LOCKED</string>
+    <string name="action_play">PLAY</string>
+    <string name="action_start">START</string>
+    <string name="action_pass">Pass</string>
+    <string name="action_dash">Dash</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_play_again">Play Again</string>
+    <string name="action_home">Home</string>
+    <string name="action_back">Back</string>
+    <string name="menu_training">Training</string>
+    <string name="menu_team">Team</string>
+    <string name="menu_shop">Shop</string>
+    <string name="menu_extras">Extras</string>
+    <string name="venue_select_title">PICK YOUR PITCH</string>
+    <string name="venue_house_name">Behind the house</string>
+    <string name="venue_house_desc">Dirt yard, brick wall, old tyres and long afternoon shadows</string>
+    <string name="venue_neighbourhood_name">In the neighbourhood</string>
+    <string name="venue_neighbourhood_desc">Circle pitch made of tyres in the golden street</string>
+    <string name="hud_in_the_middle">IN THE MIDDLE</string>
+    <string name="hud_you_are_in">YOU ARE IN</string>
+    <string name="cd_coins">Coins balance</string>
+    <string name="cd_pause_game">Pause game</string>
+    <string name="cd_venue_house">Behind the house dirt yard pitch</string>
+    <string name="cd_venue_neighbourhood">Neighbourhood circle pitch made of tyres</string>
+    <string name="cd_four_posts">Four Posts locked street football mode</string>
+    <string name="cd_player_avatar">Player avatar</string>
+    <string name="cd_home_backdrop">Township street football backdrop</string>
+</resources>
