@@ -11,6 +11,7 @@ import com.example.model.PlayerEntity
 import com.example.model.VenueType
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -40,7 +41,8 @@ class RondoGameEngine(
     private var markerSpeedLevel: Int = 1
     private var bannerText: String? = null
     private var bannerTimer: Float = 0f
-    private var screenShake: Float = 0f
+    private var cameraOffsetX: Float = 0f
+    private var cameraOffsetY: Float = 0f
     private var elapsedTime: Float = 0f
     private var kickGraceTimer: Float = 0f
     private var swapCooldownTimer: Float = 0f
@@ -51,7 +53,7 @@ class RondoGameEngine(
     private var aiMarkerDazeTimer: Float = 0f
     private var resultCommitted: Boolean = false
 
-    // Joystick input (-1..1)
+    // 360-degree Joystick input (-1..1)
     private var joyX: Float = 0f
     private var joyY: Float = 0f
 
@@ -73,12 +75,13 @@ class RondoGameEngine(
         markerSpeedLevel = 1
         bannerText = if (trainingMode) "DRILL MODE • NO TIMER" else "KEEP IT OFF TAWANDA!"
         bannerTimer = 2.0f
-        screenShake = 0f
+        cameraOffsetX = 0f
+        cameraOffsetY = 0f
         elapsedTime = 0f
         kickGraceTimer = 0f
-        swapCooldownTimer = 0.4f
+        swapCooldownTimer = 0.45f
         passBufferTimer = 0f
-        aiMarkerDazeTimer = 0.7f
+        aiMarkerDazeTimer = 0.75f
         resultCommitted = false
         dust.clear()
         callouts.clear()
@@ -101,6 +104,7 @@ class RondoGameEngine(
                 facingY = -1f,
                 skinColorHex = 0xFF7B4A2E,
                 hairStyle = 0,
+                stamina = 1f,
                 speedRating = 88,
                 passRating = 90,
                 roleLabel = "Playmaker",
@@ -119,6 +123,7 @@ class RondoGameEngine(
                 facingY = 0.6f,
                 skinColorHex = 0xFF8C5A3B,
                 hairStyle = 1,
+                stamina = 1f,
                 speedRating = 84,
                 passRating = 82,
                 roleLabel = "Winger",
@@ -137,6 +142,7 @@ class RondoGameEngine(
                 facingY = 0.9f,
                 skinColorHex = 0xFF6B3E26,
                 hairStyle = 2,
+                stamina = 1f,
                 speedRating = 81,
                 passRating = 86,
                 roleLabel = "Maestro",
@@ -155,6 +161,7 @@ class RondoGameEngine(
                 facingY = 0.6f,
                 skinColorHex = 0xFF9A6848,
                 hairStyle = 0,
+                stamina = 1f,
                 speedRating = 79,
                 passRating = 85,
                 roleLabel = "Anchor",
@@ -173,6 +180,7 @@ class RondoGameEngine(
                 facingY = -0.4f,
                 skinColorHex = 0xFF7D4E32,
                 hairStyle = 1,
+                stamina = 1f,
                 speedRating = 87,
                 passRating = 84,
                 roleLabel = "Link-Up",
@@ -191,6 +199,7 @@ class RondoGameEngine(
                 facingY = 1f,
                 skinColorHex = 0xFF633720,
                 hairStyle = 2,
+                stamina = 1f,
                 speedRating = 89,
                 passRating = 76,
                 roleLabel = "Pressing Marker",
@@ -200,7 +209,7 @@ class RondoGameEngine(
         val user = players.first { it.id == USER_ID }
         ball = BallState(
             x = user.x,
-            y = user.y - 0.08f,
+            y = user.y - DRIBBLE_DISTANCE,
             z = 0f,
             ownerId = USER_ID,
             lastPasserId = null,
@@ -215,15 +224,14 @@ class RondoGameEngine(
     private fun perimeterAnchors(venueType: VenueType): List<Pair<Float, Float>> {
         return when (venueType) {
             VenueType.BEHIND_THE_HOUSE -> listOf(
-                0.0f to 0.68f,     // YOU (bottom)
+                0.0f to 0.66f,     // YOU (bottom)
                 -0.66f to 0.24f,   // Tino (left-bottom)
-                -0.56f to -0.58f,  // Kuda (top-left)
-                0.56f to -0.58f,   // Blessing (top-right)
+                -0.56f to -0.56f,  // Kuda (top-left)
+                0.56f to -0.56f,   // Blessing (top-right)
                 0.66f to 0.24f,    // Rudo (right-bottom)
             )
             VenueType.IN_THE_NEIGHBOURHOOD -> {
-                val r = 0.69f
-                // 5 evenly spaced spots starting at bottom (PI/2)
+                val r = 0.68f
                 (0 until 5).map { i ->
                     val angle = (PI / 2.0) + i * (2.0 * PI / 5.0)
                     (cos(angle) * r).toFloat() to (sin(angle) * r).toFloat()
@@ -268,8 +276,20 @@ class RondoGameEngine(
         val user = players[userIdx]
 
         if (user.isMarker) {
-            // If user is currently the red marker, Pass button acts as a quick lunge toward the ball
-            triggerDash(forceTowardBall = true)
+            // Stretch lunge toward ball when YOU are the marker!
+            if (user.lungeAnim <= 0.1f) {
+                val dx = ball.x - user.x
+                val dy = ball.y - user.y
+                val len = hypot(dx, dy).coerceAtLeast(0.01f)
+                players[userIdx] = user.copy(
+                    lungeAnim = 1f,
+                    vx = user.vx + (dx / len) * 0.42f,
+                    vy = user.vy + (dy / len) * 0.42f,
+                    facingX = dx / len,
+                    facingY = dy / len,
+                )
+                spawnDustBurst(user.x, user.y, 7, 0xFFE3B781)
+            }
             return
         }
 
@@ -277,8 +297,8 @@ class RondoGameEngine(
             performPassFrom(userIdx, chooseBestTeammateForUser(user))
             passBufferTimer = 0f
         } else {
-            // Allow crisp one-touch buffer if ball is on its way to YOU
-            passBufferTimer = 0.25f
+            // Crisp one-touch buffer if ball is arriving
+            passBufferTimer = 0.28f
         }
     }
 
@@ -287,7 +307,7 @@ class RondoGameEngine(
         val userIdx = players.indexOfFirst { it.id == USER_ID }
         if (userIdx < 0) return
         val user = players[userIdx]
-        if (user.dashCooldown > 0f) return
+        if (user.dashTimer > 0f || user.stamina < DASH_STAMINA_COST) return
 
         var dx = joyX
         var dy = joyY
@@ -301,13 +321,16 @@ class RondoGameEngine(
             }
         }
         val len = hypot(dx, dy).coerceAtLeast(0.001f)
+        val nx = dx / len
+        val ny = dy / len
         players[userIdx] = user.copy(
-            facingX = dx / len,
-            facingY = dy / len,
+            vx = user.vx * 0.35f + nx * DASH_BURST_SPEED,
+            vy = user.vy * 0.35f + ny * DASH_BURST_SPEED,
             dashTimer = DASH_DURATION,
             dashCooldown = DASH_COOLDOWN,
+            stamina = (user.stamina - DASH_STAMINA_COST).coerceIn(0f, 1f),
         )
-        spawnDustBurst(user.x, user.y, 10, 0xFFE3B781)
+        spawnDustBurst(user.x - nx * 0.04f, user.y - ny * 0.04f, 12, 0xFFDFB07A)
         fireEvent(MatchEvent.DASH)
     }
 
@@ -322,11 +345,11 @@ class RondoGameEngine(
         val dt = rawDt.coerceIn(0f, 0.05f)
         elapsedTime += dt
 
-        // Still animate confetti on win screen!
         if (status == MatchStatus.WIN) {
             updateConfetti(dt)
             updateDust(dt)
             updateCallouts(dt)
+            updateCameraLerp(dt)
             return rebuildSnapshot()
         }
 
@@ -350,86 +373,223 @@ class RondoGameEngine(
             bannerTimer = max(0f, bannerTimer - dt)
             if (bannerTimer == 0f) bannerText = null
         }
-        if (screenShake > 0f) screenShake = max(0f, screenShake - dt * 3.8f)
 
         updatePlayers(dt)
+        resolvePlayerCollisions()
+        updateCallingForBallFlags()
         updateBall(dt)
         checkInterception()
         updateDust(dt)
         updateCallouts(dt)
+        updateCameraLerp(dt)
 
         return rebuildSnapshot()
     }
 
     private fun updatePlayers(dt: Float) {
-        val markerSpeedBase = if (isTrainingMode) 0.39f else 0.48f
-        val speedScale = 1f + (markerSpeedLevel - 1) * 0.24f
-        val markerAiSpeed = markerSpeedBase * speedScale
+        val markerSpeedBase = if (isTrainingMode) 0.42f else 0.51f
+        val speedScale = 1f + (markerSpeedLevel - 1) * 0.22f
+        val markerAiMaxSpeed = markerSpeedBase * speedScale
+
+        val ballOwner = players.firstOrNull { it.id == ball.ownerId }
 
         for (i in players.indices) {
             val p = players[i]
             val newCooldown = max(0f, p.dashCooldown - dt)
             val newDash = max(0f, p.dashTimer - dt)
-            val newKick = max(0f, p.kickAnim - dt * 4.2f)
+            val newKick = max(0f, p.kickAnim - dt * 4.5f)
+            val newLunge = max(0f, p.lungeAnim - dt * 3.4f)
+            val newControl = max(0f, p.controlAnim - dt * 3.8f)
 
-            var vx = 0f
-            var vy = 0f
+            // Smooth stamina regeneration
+            val currentSpeed = hypot(p.vx, p.vy)
+            val staminaRegen = when {
+                newDash > 0f -> 0f
+                currentSpeed > 0.45f -> 0.14f
+                else -> 0.30f
+            }
+            val nextStamina = (p.stamina + staminaRegen * dt).coerceIn(0f, 1f)
+
+            var vx = p.vx
+            var vy = p.vy
             var holdTimer = p.holdTimer
+            var facingX = p.facingX
+            var facingY = p.facingY
+            var lungeAnim = newLunge
+            var dribbleSide = p.dribbleSide
 
             if (p.isUser) {
-                val baseSpeed = if (p.isMarker) 0.80f else 0.72f
-                val dashBoost = if (newDash > 0f) 2.15f else 1f
-                if (newDash > 0f && hypot(joyX, joyY) < 0.15f) {
-                    vx = p.facingX * baseSpeed * dashBoost
-                    vy = p.facingY * baseSpeed * dashBoost
+                val inputMag = hypot(joyX, joyY)
+                val maxSpd = if (p.isMarker) 0.78f else 0.70f
+                if (newDash > 0f) {
+                    // Maintain burst direction smoothly while dashing
+                    val targetX = if (inputMag > 0.12f) joyX / inputMag else facingX
+                    val targetY = if (inputMag > 0.12f) joyY / inputMag else facingY
+                    val targetVx = targetX * DASH_BURST_SPEED
+                    val targetVy = targetY * DASH_BURST_SPEED
+                    vx += (targetVx - vx) * (dt * 7.5f).coerceAtMost(1f)
+                    vy += (targetVy - vy) * (dt * 7.5f).coerceAtMost(1f)
+                } else if (inputMag > 0.06f) {
+                    val dirX = joyX / inputMag
+                    val dirY = joyY / inputMag
+
+                    // Gradual turn rate: slow down slightly when reversing sharply
+                    val velMag = hypot(vx, vy)
+                    if (velMag > 0.30f) {
+                        val dotCut = (vx / velMag) * dirX + (vy / velMag) * dirY
+                        if (dotCut < -0.25f) {
+                            // Sharp cut on dirt -> kick up slide dust!
+                            spawnDustBurst(p.x, p.y, 4, 0xFFD9AA74)
+                        }
+                    }
+
+                    val targetVx = dirX * maxSpd * inputMag.coerceIn(0f, 1f)
+                    val targetVy = dirY * maxSpd * inputMag.coerceIn(0f, 1f)
+                    val accel = 6.2f // smooth acceleration curve
+                    vx += (targetVx - vx) * (dt * accel).coerceAtMost(1f)
+                    vy += (targetVy - vy) * (dt * accel).coerceAtMost(1f)
                 } else {
-                    vx = joyX * baseSpeed * dashBoost
-                    vy = joyY * baseSpeed * dashBoost
-                }
-            } else if (p.isMarker) {
-                // AI Marker (Tawanda) chases the ball aggressively, slightly predicting flight
-                if (aiMarkerDazeTimer <= 0f) {
-                    val targetX = if (ball.inFlight) ball.x + ball.vx * 0.14f else ball.x
-                    val targetY = if (ball.inFlight) ball.y + ball.vy * 0.14f else ball.y
-                    val dx = targetX - p.x
-                    val dy = targetY - p.y
-                    val dist = hypot(dx, dy)
-                    if (dist > 0.03f) {
-                        vx = (dx / dist) * markerAiSpeed
-                        vy = (dy / dist) * markerAiSpeed
+                    // Smooth stopping with small natural slide on dirt
+                    val friction = (1f - dt * 4.8f).coerceAtLeast(0f)
+                    vx *= friction
+                    vy *= friction
+                    if (hypot(vx, vy) < 0.015f) {
+                        vx = 0f
+                        vy = 0f
                     }
                 }
+
+                // Gradual turning toward movement direction (never snaps instantaneously)
+                val spdAfter = hypot(vx, vy)
+                if (spdAfter > 0.06f) {
+                    val turned = turnToward(facingX, facingY, vx / spdAfter, vy / spdAfter, USER_TURN_RATE * dt)
+                    facingX = turned.first
+                    facingY = turned.second
+                } else if (ball.ownerId != p.id) {
+                    // Face toward ball smoothly when standing still
+                    val bdx = ball.x - p.x
+                    val bdy = ball.y - p.y
+                    val bl = hypot(bdx, bdy).coerceAtLeast(0.01f)
+                    val turned = turnToward(facingX, facingY, bdx / bl, bdy / bl, 5.2f * dt)
+                    facingX = turned.first
+                    facingY = turned.second
+                }
+            } else if (p.isMarker) {
+                // Marker AI (Tawanda): chases BALL CARRIER (not ball center) when carried, intercepts flight when kicked
+                if (aiMarkerDazeTimer <= 0f) {
+                    val chaseX: Float
+                    val chaseY: Float
+                    if (ballOwner != null) {
+                        // Chase slightly in front of ball carrier to cut the lane
+                        chaseX = ballOwner.x + ballOwner.facingX * 0.05f
+                        chaseY = ballOwner.y + ballOwner.facingY * 0.05f
+                    } else {
+                        // Ball rolling -> sprint toward intercepted path point
+                        chaseX = ball.x + ball.vx * 0.16f
+                        chaseY = ball.y + ball.vy * 0.16f
+                    }
+
+                    val dx = chaseX - p.x
+                    val dy = chaseY - p.y
+                    val dist = hypot(dx, dy).coerceAtLeast(0.001f)
+                    val dirX = dx / dist
+                    val dirY = dy / dist
+
+                    // Turn gradually & slow down naturally when needing to turn sharply!
+                    val turned = turnToward(facingX, facingY, dirX, dirY, (MARKER_TURN_RATE + markerSpeedLevel * 0.7f) * dt)
+                    facingX = turned.first
+                    facingY = turned.second
+
+                    val alignDot = (facingX * dirX + facingY * dirY).coerceIn(-1f, 1f)
+                    val turnSlowFactor = 0.42f + 0.58f * ((alignDot + 1f) * 0.5f)
+                    val desiredSpd = markerAiMaxSpeed * turnSlowFactor
+
+                    val targetVx = dirX * desiredSpd
+                    val targetVy = dirY * desiredSpd
+                    val prevMag = hypot(vx, vy)
+                    if (prevMag > 0.30f && (vx / prevMag) * dirX + (vy / prevMag) * dirY < -0.35f) {
+                        spawnDustBurst(p.x, p.y, 4, 0xFFD9AA74)
+                    }
+
+                    vx += (targetVx - vx) * (dt * 4.8f).coerceAtMost(1f)
+                    vy += (targetVy - vy) * (dt * 4.8f).coerceAtMost(1f)
+
+                    // Stretch leg to intercept when ball comes within lunge range!
+                    val ballDist = hypot(ball.x - p.x, ball.y - p.y)
+                    if (ballDist < 0.24f && lungeAnim <= 0.05f && kickGraceTimer <= 0f && swapCooldownTimer <= 0f) {
+                        lungeAnim = 1f
+                        vx += dirX * 0.20f
+                        vy += dirY * 0.20f
+                        spawnDustBurst(p.x, p.y, 5, 0xFFE3B781)
+                    }
+                } else {
+                    // Brief recovery slide after swap/turnover
+                    val friction = (1f - dt * 4.5f).coerceAtLeast(0f)
+                    vx *= friction
+                    vy *= friction
+                }
             } else {
-                // Blue AI passer subtly shifts along its anchor area to open passing angles
-                val orbitPhase = elapsedTime * (0.75f + p.number * 0.06f) + p.number * 1.3f
+                // Teammates stay around square positions, taking small steps to create open passing angles
+                val marker = players.firstOrNull { it.isMarker }
                 val tangX = -p.homeY
                 val tangY = p.homeX
                 val tangLen = hypot(tangX, tangY).coerceAtLeast(0.01f)
-                val shift = sin(orbitPhase) * 0.14f
-                val desiredX = p.homeX + (tangX / tangLen) * shift
-                val desiredY = p.homeY + (tangY / tangLen) * shift
+                val unitTx = tangX / tangLen
+                val unitTy = tangY / tangLen
+
+                // Small intelligent shift away from Tawanda's line to open the angle
+                var angleShift = sin(elapsedTime * (0.85f + p.number * 0.05f) + p.number * 1.4f) * 0.11f
+                if (marker != null && ballOwner != null && ballOwner.id != p.id) {
+                    val mDist = hypot(marker.x - p.x, marker.y - p.y)
+                    if (mDist < 0.6f) {
+                        val sideSign = ((marker.x - p.x) * unitTx + (marker.y - p.y) * unitTy)
+                        angleShift += if (sideSign >= 0f) -0.10f else 0.10f
+                    }
+                }
+                angleShift = angleShift.coerceIn(-0.18f, 0.18f)
+
+                val desiredX = p.homeX + unitTx * angleShift
+                val desiredY = p.homeY + unitTy * angleShift
                 val dx = desiredX - p.x
                 val dy = desiredY - p.y
                 val dist = hypot(dx, dy)
                 if (dist > 0.02f) {
-                    val moveSpd = min(0.42f, dist * 2.2f)
-                    vx = (dx / dist) * moveSpd
-                    vy = (dy / dist) * moveSpd
+                    val moveSpd = min(0.36f, dist * 1.9f)
+                    val targetVx = (dx / dist) * moveSpd
+                    val targetVy = (dy / dist) * moveSpd
+                    vx += (targetVx - vx) * (dt * 4.5f).coerceAtMost(1f)
+                    vy += (targetVy - vy) * (dt * 4.5f).coerceAtMost(1f)
+                } else {
+                    vx *= (1f - dt * 5f).coerceAtLeast(0f)
+                    vy *= (1f - dt * 5f).coerceAtLeast(0f)
                 }
 
-                // AI passer holds the ball briefly then passes cleanly
+                // Always gradually turn face toward ball
+                val bdx = ball.x - p.x
+                val bdy = ball.y - p.y
+                val bl = hypot(bdx, bdy).coerceAtLeast(0.01f)
+                val turned = turnToward(facingX, facingY, bdx / bl, bdy / bl, 6.0f * dt)
+                facingX = turned.first
+                facingY = turned.second
+
+                // AI passer settles first touch, briefly evaluates, then passes cleanly
                 if (ball.ownerId == p.id) {
                     holdTimer += dt
-                    val holdLimit = max(0.55f, 0.92f - (markerSpeedLevel - 1) * 0.12f)
-                    if (holdTimer >= holdLimit) {
+                    val holdLimit = max(0.62f, 0.98f - (markerSpeedLevel - 1) * 0.11f)
+                    if (holdTimer >= holdLimit && newControl < 0.35f) {
                         val target = chooseTeammateForAi(p)
                         players[i] = p.copy(
                             vx = vx,
                             vy = vy,
+                            facingX = facingX,
+                            facingY = facingY,
                             holdTimer = 0f,
+                            stamina = nextStamina,
                             dashCooldown = newCooldown,
                             dashTimer = newDash,
                             kickAnim = newKick,
+                            lungeAnim = lungeAnim,
+                            controlAnim = newControl,
                         )
                         performPassFrom(i, target)
                         continue
@@ -439,47 +599,51 @@ class RondoGameEngine(
                 }
             }
 
+            // Integrate position & collide strictly with walls / tyres
             var nx = p.x + vx * dt
             var ny = p.y + vy * dt
-            val clamped = clampToPitch(nx, ny, if (p.isMarker) 0.72f else 0.78f)
+            val limit = if (p.isMarker) 0.72f else 0.77f
+            val clamped = clampToPitch(nx, ny, limit)
+            if (clamped.first != nx) vx *= -0.18f
+            if (clamped.second != ny) vy *= -0.18f
             nx = clamped.first
             ny = clamped.second
 
-            val speedMag = hypot(vx, vy)
-            val facingX: Float
-            val facingY: Float
-            if (speedMag > 0.04f) {
-                facingX = vx / speedMag
-                facingY = vy / speedMag
-            } else if (ball.ownerId == p.id) {
-                val bdx = -p.x
-                val bdy = -p.y
-                val bl = hypot(bdx, bdy).coerceAtLeast(0.01f)
-                facingX = bdx / bl
-                facingY = bdy / bl
+            val finalSpeed = hypot(vx, vy)
+            val prevPhase = p.walkPhase
+            val nextWalk = if (finalSpeed > 0.045f) {
+                p.walkPhase + dt * (5.2f + finalSpeed * 9.5f)
             } else {
-                val bdx = ball.x - p.x
-                val bdy = ball.y - p.y
-                val bl = hypot(bdx, bdy).coerceAtLeast(0.01f)
-                facingX = bdx / bl
-                facingY = bdy / bl
+                p.walkPhase + dt * 2.2f // subtle gentle idle rhythm
             }
 
-            val nextWalk = if (speedMag > 0.04f) p.walkPhase + dt * (5.5f + speedMag * 8f) else 0f
+            // Alternate left/right foot dribble touch when ball is owned and moving
+            if (ball.ownerId == p.id && finalSpeed > 0.10f) {
+                val prevSin = sin(prevPhase)
+                val currSin = sin(nextWalk)
+                if (prevSin * currSin <= 0f) {
+                    dribbleSide = -dribbleSide
+                }
+            }
 
-            // Occasional dust puffs under sprinting feet
-            if ((speedMag > 0.55f || newDash > 0f) && random.nextFloat() < dt * (if (newDash > 0f) 24f else 6f)) {
+            // Dust puffs under sprinting / dashing / sliding feet
+            val dustChance = when {
+                newDash > 0f -> 30f
+                finalSpeed > 0.50f -> 8.5f
+                else -> 0f
+            }
+            if (dustChance > 0f && random.nextFloat() < dt * dustChance) {
                 dust.add(
                     DustParticle(
-                        x = nx + (random.nextFloat() - 0.5f) * 0.05f,
-                        y = ny + (random.nextFloat() - 0.5f) * 0.04f,
+                        x = nx + (random.nextFloat() - 0.5f) * 0.055f,
+                        y = ny + (random.nextFloat() - 0.5f) * 0.045f,
                         z = 0.01f,
-                        vx = -vx * 0.18f + (random.nextFloat() - 0.5f) * 0.1f,
-                        vy = -vy * 0.18f + (random.nextFloat() - 0.5f) * 0.1f,
-                        vz = 0.14f + random.nextFloat() * 0.14f,
+                        vx = -vx * 0.22f + (random.nextFloat() - 0.5f) * 0.12f,
+                        vy = -vy * 0.22f + (random.nextFloat() - 0.5f) * 0.12f,
+                        vz = 0.14f + random.nextFloat() * 0.16f,
                         life = 0f,
-                        maxLife = 0.35f + random.nextFloat() * 0.25f,
-                        radius = 0.024f + random.nextFloat() * 0.018f,
+                        maxLife = 0.36f + random.nextFloat() * 0.26f,
+                        radius = 0.025f + random.nextFloat() * 0.018f,
                         colorHex = 0xFFE3B680,
                     )
                 )
@@ -494,10 +658,70 @@ class RondoGameEngine(
                 facingY = facingY,
                 walkPhase = nextWalk,
                 kickAnim = newKick,
+                lungeAnim = lungeAnim,
+                controlAnim = newControl,
                 dashTimer = newDash,
                 dashCooldown = newCooldown,
+                stamina = nextStamina,
+                dribbleSide = dribbleSide,
                 holdTimer = holdTimer,
             )
+        }
+    }
+
+    /**
+     * Prevents any two players from passing through each other with smooth circle separation.
+     */
+    private fun resolvePlayerCollisions() {
+        val minDist = PLAYER_COLLISION_RADIUS * 2f
+        for (i in 0 until players.size) {
+            for (j in i + 1 until players.size) {
+                val a = players[i]
+                val b = players[j]
+                val dx = b.x - a.x
+                val dy = b.y - a.y
+                val dist = hypot(dx, dy)
+                if (dist < minDist && dist > 0.0001f) {
+                    val overlap = (minDist - dist) * 0.52f
+                    val nx = dx / dist
+                    val ny = dy / dist
+                    val ca = clampToPitch(a.x - nx * overlap, a.y - ny * overlap, 0.77f)
+                    val cb = clampToPitch(b.x + nx * overlap, b.y + ny * overlap, 0.77f)
+
+                    // Dampen relative velocity along collision normal
+                    val relVn = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny
+                    val impulse = if (relVn < 0f) -relVn * 0.45f else 0f
+
+                    players[i] = a.copy(
+                        x = ca.first,
+                        y = ca.second,
+                        vx = a.vx - nx * impulse,
+                        vy = a.vy - ny * impulse,
+                    )
+                    players[j] = b.copy(
+                        x = cb.first,
+                        y = cb.second,
+                        vx = b.vx + nx * impulse,
+                        vy = b.vy + ny * impulse,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateCallingForBallFlags() {
+        val owner = players.firstOrNull { it.id == ball.ownerId }
+        val marker = players.firstOrNull { it.isMarker }
+        for (i in players.indices) {
+            val p = players[i]
+            val shouldCall = !p.isMarker &&
+                !p.isUser &&
+                owner != null &&
+                owner.id != p.id &&
+                (marker == null || pointToSegmentDistance(marker.x, marker.y, owner.x, owner.y, p.x, p.y) > 0.22f)
+            if (p.callingForBall != shouldCall) {
+                players[i] = p.copy(callingForBall = shouldCall)
+            }
         }
     }
 
@@ -506,7 +730,8 @@ class RondoGameEngine(
         val dx = target.x - passer.x
         val dy = target.y - passer.y
         val dist = hypot(dx, dy).coerceAtLeast(0.05f)
-        val passSpeed = 1.68f + (markerSpeedLevel - 1) * 0.12f
+        // Ground pass scaled so friction carries it crisply to the receiver's feet!
+        val passSpeed = (1.58f + dist * 0.46f + (markerSpeedLevel - 1) * 0.10f).coerceIn(1.5f, 2.35f)
 
         players[passerIdx] = passer.copy(
             kickAnim = 1f,
@@ -516,27 +741,27 @@ class RondoGameEngine(
         )
 
         ball = ball.copy(
-            x = passer.x + (dx / dist) * 0.09f,
-            y = passer.y + (dy / dist) * 0.09f,
-            z = 0.02f,
+            x = passer.x + (dx / dist) * 0.11f,
+            y = passer.y + (dy / dist) * 0.11f,
+            z = 0.01f,
             vx = (dx / dist) * passSpeed,
             vy = (dy / dist) * passSpeed,
-            vz = 0.24f,
+            vz = 0.0f, // clean crisp ground pass!
             ownerId = null,
             lastPasserId = passer.id,
             targetId = target.id,
             inFlight = true,
             trailPoints = listOf(passer.x to passer.y),
         )
-        kickGraceTimer = 0.16f
-        spawnDustBurst(passer.x + (dx / dist) * 0.08f, passer.y + (dy / dist) * 0.08f, 6, 0xFFE8C696)
+        kickGraceTimer = 0.17f
+        spawnDustBurst(passer.x + (dx / dist) * 0.10f, passer.y + (dy / dist) * 0.10f, 6, 0xFFE8C696)
         fireEvent(MatchEvent.PASS)
     }
 
     private fun chooseBestTeammateForUser(user: PlayerEntity): PlayerEntity {
         val candidates = players.filter { !it.isMarker && it.id != user.id }
         val aimMag = hypot(joyX, joyY)
-        if (aimMag > 0.35f) {
+        if (aimMag > 0.30f) {
             val aimNx = joyX / aimMag
             val aimNy = joyY / aimMag
             val aimed = candidates.maxByOrNull { c ->
@@ -544,87 +769,106 @@ class RondoGameEngine(
                 val dy = c.y - user.y
                 val len = hypot(dx, dy).coerceAtLeast(0.01f)
                 val dot = (dx / len) * aimNx + (dy / len) * aimNy
-                dot - len * 0.15f
+                dot - len * 0.14f
             }
             if (aimed != null) return aimed
         }
-        // Default: nearest blue teammate
         return candidates.minBy { hypot(it.x - user.x, it.y - user.y) }
     }
 
     private fun chooseTeammateForAi(passer: PlayerEntity): PlayerEntity {
         val marker = players.firstOrNull { it.isMarker }
         val candidates = players.filter { !it.isMarker && it.id != passer.id }
-        val scored = candidates.sortedByDescending { target ->
-            // Prefer giving YOU frequent passes when open!
-            val userBonus = if (target.isUser) 0.42f else 0f
-            val lineDistToMarker = if (marker != null) {
+        return candidates.maxBy { target ->
+            val userBonus = if (target.isUser) 0.44f else 0f
+            val lineDist = if (marker != null) {
                 pointToSegmentDistance(marker.x, marker.y, passer.x, passer.y, target.x, target.y)
             } else {
                 0.5f
             }
-            val randomness = random.nextFloat() * 0.28f
-            lineDistToMarker + userBonus + randomness
+            lineDist + userBonus + random.nextFloat() * 0.24f
         }
-        return scored.first()
     }
 
     private fun updateBall(dt: Float) {
         val ownerId = ball.ownerId
         if (ownerId != null) {
             val owner = players.firstOrNull { it.id == ownerId } ?: return
-            val leadX = owner.x + owner.facingX * 0.085f
-            val leadY = owner.y + owner.facingY * 0.085f
             val speed = hypot(owner.vx, owner.vy)
+            // Dribble: ~0.5m (0.115 world units) ahead of feet, alternating subtle left/right foot touches!
+            val lateralX = -owner.facingY
+            val lateralY = owner.facingX
+            val touchWiggle = if (speed > 0.08f) sin(owner.walkPhase) * 0.022f * owner.dribbleSide else 0f
+            val firstTouchPop = if (owner.controlAnim > 0.1f) sin(owner.controlAnim * PI.toFloat()) * 0.025f else 0f
+            val leadDist = DRIBBLE_DISTANCE + if (speed > 0.3f) 0.018f else 0f
+            val leadX = owner.x + owner.facingX * leadDist + lateralX * touchWiggle
+            val leadY = owner.y + owner.facingY * leadDist + lateralY * touchWiggle
+
             ball = ball.copy(
                 x = leadX,
                 y = leadY,
-                z = 0f,
+                z = firstTouchPop,
                 vx = owner.vx,
                 vy = owner.vy,
                 vz = 0f,
                 inFlight = false,
-                rollAngle = ball.rollAngle + speed * dt * 11f,
+                rollAngle = ball.rollAngle + speed * dt * 13f,
                 trailPoints = emptyList(),
             )
             return
         }
 
-        // In-flight ball physics
-        var nx = ball.x + ball.vx * dt
-        var ny = ball.y + ball.vy * dt
+        // Ground pass physics with realistic dirt friction
+        var vx = ball.vx
+        var vy = ball.vy
+        val speedBefore = hypot(vx, vy)
+        if (speedBefore > 0.001f) {
+            val drag = max(0f, 1f - GROUND_FRICTION * dt)
+            vx *= drag
+            vy *= drag
+        }
+
+        var nx = ball.x + vx * dt
+        var ny = ball.y + vy * dt
         var nz = ball.z + ball.vz * dt
         var nvz = ball.vz - 1.35f * dt
         if (nz <= 0f) {
             nz = 0f
-            nvz = if (abs(nvz) > 0.14f) -nvz * 0.35f else 0f
+            nvz = 0f
         }
 
-        // Gentle homing assist toward target teammate so passes feel crisp & responsive
+        // Check receiver first touch control
         val target = players.firstOrNull { it.id == ball.targetId && !it.isMarker }
-        var vx = ball.vx
-        var vy = ball.vy
         if (target != null) {
             val dx = target.x - nx
             val dy = target.y - ny
             val dist = hypot(dx, dy)
-            val spd = hypot(vx, vy).coerceAtLeast(1.25f)
-            if (dist < 0.14f) {
-                // Pass successfully completed!
+            if (dist < 0.145f) {
                 completePassTo(target)
                 return
             }
-            val desiredVx = (dx / dist) * spd
-            val desiredVy = (dy / dist) * spd
-            val blend = (dt * 7.5f).coerceAtMost(1f)
-            vx += (desiredVx - vx) * blend
-            vy += (desiredVy - vy) * blend
+            // Subtle rolling steering only if ball is close enough so ground passes stay readable
+            val spd = hypot(vx, vy)
+            if (spd > 0.3f && dist < 0.65f) {
+                val blend = (dt * 3.8f).coerceAtMost(1f)
+                val desiredVx = (dx / dist) * spd
+                val desiredVy = (dy / dist) * spd
+                vx += (desiredVx - vx) * blend
+                vy += (desiredVy - vy) * blend
+            }
         }
 
-        // Clamp/bounce off tyre border just in case
-        val clamped = clampToPitch(nx, ny, 0.84f)
-        if (clamped.first != nx) vx *= -0.7f
-        if (clamped.second != ny) vy *= -0.7f
+        // Ball bounces solidly off walls & tyres!
+        val wallLimit = 0.84f
+        val clamped = clampToPitch(nx, ny, wallLimit)
+        if (clamped.first != nx) {
+            vx = -vx * WALL_BOUNCE_RESTITUTION
+            spawnDustBurst(clamped.first, clamped.second, 5, 0xFFDAB080)
+        }
+        if (clamped.second != ny) {
+            vy = -vy * WALL_BOUNCE_RESTITUTION
+            spawnDustBurst(clamped.first, clamped.second, 5, 0xFFDAB080)
+        }
         nx = clamped.first
         ny = clamped.second
 
@@ -637,17 +881,31 @@ class RondoGameEngine(
             vx = vx,
             vy = vy,
             vz = nvz,
-            rollAngle = ball.rollAngle + speedMag * dt * 12f,
+            rollAngle = ball.rollAngle + speedMag * dt * 14f,
             trailPoints = newTrail,
         )
+
+        // If a deflected/slowed ball stops near any non-marker player, they pick it up cleanly
+        if (speedMag < 0.25f) {
+            val closest = players.filter { !it.isMarker }.minByOrNull { hypot(it.x - nx, it.y - ny) }
+            if (closest != null && hypot(closest.x - nx, closest.y - ny) < 0.16f) {
+                completePassTo(closest)
+            }
+        }
     }
 
     private fun completePassTo(receiver: PlayerEntity) {
         val wasPass = ball.lastPasserId != null && ball.lastPasserId != receiver.id
+        val recIdx = players.indexOfFirst { it.id == receiver.id }
+        if (recIdx >= 0) {
+            // First-touch cushion animation!
+            players[recIdx] = players[recIdx].copy(controlAnim = 1f)
+        }
+
         ball = ball.copy(
-            x = receiver.x + receiver.facingX * 0.085f,
-            y = receiver.y + receiver.facingY * 0.085f,
-            z = 0f,
+            x = receiver.x + receiver.facingX * DRIBBLE_DISTANCE,
+            y = receiver.y + receiver.facingY * DRIBBLE_DISTANCE,
+            z = 0.02f,
             vx = 0f,
             vy = 0f,
             vz = 0f,
@@ -674,7 +932,6 @@ class RondoGameEngine(
             )
             spawnDustBurst(receiver.x, receiver.y, 4, 0xFFF5D8A8)
 
-            // Every 5 passes, marker speeds up!
             val nextLevel = (passes / 5) + 1
             if (nextLevel > markerSpeedLevel && passes < targetPasses) {
                 markerSpeedLevel = nextLevel
@@ -694,7 +951,6 @@ class RondoGameEngine(
             }
         }
 
-        // One-touch buffer if player tapped Pass right before receiving
         if (receiver.isUser && passBufferTimer > 0f && !receiver.isMarker) {
             val userIdx = players.indexOfFirst { it.id == USER_ID }
             if (userIdx >= 0) {
@@ -710,23 +966,23 @@ class RondoGameEngine(
         if (markerIdx < 0) return
         val marker = players[markerIdx]
 
-        // Marker can intercept a rolling pass or tackle the ball holder directly
-        val interceptRadius = if (marker.isUser) 0.165f else 0.132f
+        // Extended reach while stretching leg in lunge!
+        val lungeBonus = if (marker.lungeAnim > 0.2f) 0.045f else 0f
+        val baseRadius = if (marker.isUser) 0.155f else 0.128f
+        val interceptRadius = baseRadius + lungeBonus
         val dist = hypot(marker.x - ball.x, marker.y - ball.y)
-        if (dist <= interceptRadius && ball.z < 0.16f) {
+        if (dist <= interceptRadius) {
             handleInterception(markerIdx)
         }
     }
 
     private fun handleInterception(markerIdx: Int) {
         val marker = players[markerIdx]
-        screenShake = 1.0f
-        swapCooldownTimer = 1.15f
-        aiMarkerDazeTimer = 0.8f
+        swapCooldownTimer = 1.2f
+        aiMarkerDazeTimer = 0.85f
         spawnDustBurst(ball.x, ball.y, 16, 0xFFF26419)
 
         if (!marker.isUser) {
-            // Tawanda touched it -> YOU GO IN!
             turnoversThisMatch += 1
             passes = 0
             markerSpeedLevel = 1
@@ -744,7 +1000,6 @@ class RondoGameEngine(
                 )
             )
 
-            // Swap USER into red marker in center, former marker joins blue passers at user's home spot
             val userIdx = players.indexOfFirst { it.id == USER_ID }
             if (userIdx >= 0) {
                 val userOld = players[userIdx]
@@ -752,22 +1007,27 @@ class RondoGameEngine(
                     isMarker = true,
                     x = 0f,
                     y = 0f,
+                    vx = 0f,
+                    vy = 0f,
                     homeX = 0f,
                     homeY = 0f,
                     holdTimer = 0f,
                     dashTimer = 0f,
+                    lungeAnim = 0f,
                 )
                 players[markerIdx] = marker.copy(
                     isMarker = false,
                     x = userOld.homeX,
                     y = userOld.homeY,
+                    vx = 0f,
+                    vy = 0f,
                     homeX = userOld.homeX,
                     homeY = userOld.homeY,
                     holdTimer = 0f,
+                    lungeAnim = 0f,
                 )
             }
 
-            // Give ball to an AI blue passer opposite the user
             val newBallHolder = players.first { !it.isMarker && !it.isUser }
             ball = BallState(
                 x = newBallHolder.x,
@@ -777,7 +1037,6 @@ class RondoGameEngine(
             )
             fireEvent(MatchEvent.INTERCEPT_USER_IN)
         } else {
-            // USER won the ball back -> BACK OUT in blue!
             bannerText = "OUT OF THE MIDDLE!"
             bannerTimer = 1.8f
             callouts.add(
@@ -803,26 +1062,41 @@ class RondoGameEngine(
                 isMarker = false,
                 x = userHome.first,
                 y = userHome.second,
+                vx = 0f,
+                vy = 0f,
                 homeX = userHome.first,
                 homeY = userHome.second,
                 holdTimer = 0f,
+                lungeAnim = 0f,
             )
             players[aiIdx] = aiOld.copy(
                 isMarker = true,
                 x = 0f,
                 y = 0f,
+                vx = 0f,
+                vy = 0f,
                 homeX = 0f,
                 homeY = 0f,
                 holdTimer = 0f,
+                lungeAnim = 0f,
             )
             ball = BallState(
                 x = userHome.first,
-                y = userHome.second - 0.08f,
+                y = userHome.second - DRIBBLE_DISTANCE,
                 ownerId = USER_ID,
                 inFlight = false,
             )
             fireEvent(MatchEvent.INTERCEPT_USER_OUT)
         }
+    }
+
+    private fun updateCameraLerp(dt: Float) {
+        // Gentle isometric follow toward ball with smooth lerp, zero shake!
+        val targetCamX = (ball.x * -0.055f).coerceIn(-0.06f, 0.06f)
+        val targetCamY = (ball.y * -0.042f).coerceIn(-0.045f, 0.045f)
+        val lerp = (dt * 4.2f).coerceAtMost(1f)
+        cameraOffsetX += (targetCamX - cameraOffsetX) * lerp
+        cameraOffsetY += (targetCamY - cameraOffsetY) * lerp
     }
 
     private fun finishMatch(won: Boolean) {
@@ -851,22 +1125,22 @@ class RondoGameEngine(
     }
 
     private fun updateDust(dt: Float) {
-        val iterator = dust.iterator()
-        while (iterator.hasNext()) {
-            val d = iterator.next()
-            val nextLife = d.life + dt
-            if (nextLife >= d.maxLife) {
-                iterator.remove()
-            } else {
-                dust[dust.indexOf(d)] = d.copy(
-                    x = d.x + d.vx * dt,
-                    y = d.y + d.vy * dt,
-                    z = max(0f, d.z + d.vz * dt),
-                    vz = d.vz - 0.28f * dt,
-                    life = nextLife,
+        val next = mutableListOf<DustParticle>()
+        for (d in dust) {
+            val nl = d.life + dt
+            if (nl < d.maxLife) {
+                next.add(
+                    d.copy(
+                        x = d.x + d.vx * dt,
+                        y = d.y + d.vy * dt,
+                        z = max(0f, d.z + d.vz * dt),
+                        vz = d.vz - 0.28f * dt,
+                        life = nl,
+                    )
                 )
             }
         }
+        dust = next
     }
 
     private fun updateCallouts(dt: Float) {
@@ -912,6 +1186,23 @@ class RondoGameEngine(
                 )
             )
         }
+    }
+
+    private fun turnToward(
+        curX: Float,
+        curY: Float,
+        tgtX: Float,
+        tgtY: Float,
+        maxRadians: Float,
+    ): Pair<Float, Float> {
+        val curAng = atan2(curY, curX)
+        val tgtAng = atan2(tgtY, tgtX)
+        var diff = tgtAng - curAng
+        while (diff > PI) diff -= (2.0 * PI).toFloat()
+        while (diff < -PI) diff += (2.0 * PI).toFloat()
+        val step = diff.coerceIn(-maxRadians, maxRadians)
+        val next = curAng + step
+        return cos(next) to sin(next)
     }
 
     private fun clampToPitch(x: Float, y: Float, limit: Float): Pair<Float, Float> {
@@ -971,10 +1262,13 @@ class RondoGameEngine(
             confetti = confetti.toList(),
             bannerText = bannerText,
             bannerTimer = bannerTimer,
-            screenShake = screenShake,
+            screenShake = 0f, // strictly no camera shaking!
+            cameraOffsetX = cameraOffsetX,
+            cameraOffsetY = cameraOffsetY,
             userIsMarker = user?.isMarker == true,
             userHasBall = ball.ownerId == USER_ID,
-            userDashCooldownRatio = ((user?.dashCooldown ?: 0f) / DASH_COOLDOWN).coerceIn(0f, 1f),
+            userStamina = user?.stamina ?: 1f,
+            userDashCooldownRatio = if ((user?.stamina ?: 1f) < DASH_STAMINA_COST) 0.55f else 0f,
             elapsedTime = elapsedTime,
             eventSeq = eventSeq,
             lastEvent = lastEvent,
@@ -986,7 +1280,15 @@ class RondoGameEngine(
         const val USER_ID = "user"
         const val MARKER_AI_ID = "tawanda"
         const val INITIAL_TIME_SECONDS = 169f // 2:49
-        const val DASH_DURATION = 0.24f
-        const val DASH_COOLDOWN = 2.0f
+        const val DRIBBLE_DISTANCE = 0.112f // ~0.5m in front of feet
+        const val PLAYER_COLLISION_RADIUS = 0.072f
+        const val GROUND_FRICTION = 1.45f
+        const val WALL_BOUNCE_RESTITUTION = 0.68f
+        const val DASH_DURATION = 0.28f
+        const val DASH_BURST_SPEED = 1.38f
+        const val DASH_COOLDOWN = 0.45f
+        const val DASH_STAMINA_COST = 0.42f
+        const val USER_TURN_RATE = 9.5f
+        const val MARKER_TURN_RATE = 6.2f
     }
 }

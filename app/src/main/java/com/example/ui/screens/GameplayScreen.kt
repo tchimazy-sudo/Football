@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -151,15 +153,34 @@ fun GameplayScreen(
             )
         }
 
-        // Top HUD bar: IN THE MIDDLE | Passes 0/15 | Timer 2:49 | Pause button
+        // Top CENTER HUD pill: IN THE MIDDLE | Passes 0/15 | Timer
         TopGameplayHud(
             snapshot = snapshot,
-            onPauseClick = onPauseToggle,
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = 10.dp),
         )
+
+        // Small Pause button top RIGHT corner
+        IconButton(
+            onClick = onPauseToggle,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = 8.dp, end = 14.dp)
+                .clip(CircleShape)
+                .background(AsphaltEspresso.copy(alpha = 0.72f))
+                .border(1.2.dp, CardWarmStroke, CircleShape)
+                .testTag("pause_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Pause,
+                contentDescription = stringResource(R.string.cd_pause_game),
+                tint = ChalkCream,
+                modifier = Modifier.size(20.dp),
+            )
+        }
 
         // Dynamic event banner ("YOU GO IN!", "FASTER MARKER!", etc.)
         AnimatedVisibility(
@@ -168,74 +189,84 @@ fun GameplayScreen(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = 74.dp),
+                .windowInsetsPadding(WindowInsets.displayCutout)
+                .padding(top = 60.dp),
         ) {
             val isAlert = snapshot.bannerText?.contains("GO IN") == true
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .background(
-                        if (isAlert) MarkerRed.copy(alpha = 0.94f) else AsphaltEspresso.copy(alpha = 0.88f)
+                        if (isAlert) MarkerRed.copy(alpha = 0.94f) else AsphaltEspresso.copy(alpha = 0.86f)
                     )
                     .border(
                         width = 1.5.dp,
                         color = if (isAlert) Color(0xFFFFB4B4) else SunGold,
                         shape = RoundedCornerShape(50),
                     )
-                    .padding(horizontal = 20.dp, vertical = 7.dp),
+                    .padding(horizontal = 18.dp, vertical = 5.dp),
             ) {
                 Text(
                     text = snapshot.bannerText.orEmpty(),
                     style = MaterialTheme.typography.titleLarge.copy(
                         color = ChalkCream,
                         letterSpacing = 1.2.sp,
-                        fontSize = 20.sp,
+                        fontSize = 18.sp,
                     ),
                 )
             }
         }
 
-        // Touch controls: Virtual joystick bottom left + Pass/Dash bottom right
+        // Landscape multi-touch controls with safe edge margins so players & goals stay clear
         if (snapshot.status == MatchStatus.PLAYING) {
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            // Bottom LEFT: Big transparent analogue joystick
+            VirtualJoystick(
+                onJoystickChanged = onJoystickChanged,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .align(Alignment.BottomStart)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(start = 24.dp, bottom = 18.dp)
+                    .testTag("virtual_joystick"),
+            )
+
+            // Bottom RIGHT: [Dash] smaller directly above [Pass] big + compact Stamina Bar
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .windowInsetsPadding(WindowInsets.displayCutout)
+                    .padding(end = 26.dp, bottom = 18.dp),
             ) {
-                VirtualJoystick(
-                    onJoystickChanged = onJoystickChanged,
-                    modifier = Modifier.testTag("virtual_joystick"),
+                // Sleek stamina bar above Dash
+                StaminaBar(
+                    stamina = snapshot.userStamina,
+                    modifier = Modifier.testTag("stamina_bar"),
                 )
 
-                // Bottom-right round translucent [Pass] [Dash]
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.Bottom,
-                ) {
-                    ActionRoundButton(
-                        label = if (snapshot.userIsMarker) "Tackle" else stringResource(R.string.action_pass),
-                        icon = Icons.Rounded.SportsSoccer,
-                        accentColor = if (snapshot.userIsMarker) MarkerRed else PitchBlue,
-                        highlight = snapshot.userHasBall && !snapshot.userIsMarker,
-                        cooldownRatio = 0f,
-                        onClick = onPassTap,
-                        modifier = Modifier.testTag("pass_button"),
-                    )
-                    ActionRoundButton(
-                        label = stringResource(R.string.action_dash),
-                        icon = Icons.Rounded.Bolt,
-                        accentColor = StreetOrange,
-                        highlight = false,
-                        cooldownRatio = snapshot.userDashCooldownRatio,
-                        onClick = onDashTap,
-                        modifier = Modifier.testTag("dash_button"),
-                    )
-                }
+                // Smaller Dash button above Pass
+                ActionRoundButton(
+                    label = stringResource(R.string.action_dash),
+                    icon = Icons.Rounded.Bolt,
+                    accentColor = StreetOrange,
+                    buttonSizeDp = 64.dp,
+                    highlight = false,
+                    cooldownRatio = snapshot.userDashCooldownRatio,
+                    onClick = onDashTap,
+                    modifier = Modifier.testTag("dash_button"),
+                )
+
+                // Big Pass button (or Lunge when YOU are in the middle)
+                ActionRoundButton(
+                    label = if (snapshot.userIsMarker) "Lunge" else stringResource(R.string.action_pass),
+                    icon = Icons.Rounded.SportsSoccer,
+                    accentColor = if (snapshot.userIsMarker) MarkerRed else PitchBlue,
+                    buttonSizeDp = 88.dp,
+                    highlight = snapshot.userHasBall && !snapshot.userIsMarker,
+                    cooldownRatio = 0f,
+                    onClick = onPassTap,
+                    modifier = Modifier.testTag("pass_button"),
+                )
             }
         }
 
@@ -298,116 +329,103 @@ fun GameplayScreen(
 @Composable
 private fun TopGameplayHud(
     snapshot: MatchSnapshot,
-    onPauseClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(AsphaltEspresso.copy(alpha = 0.78f))
+            .border(
+                width = 1.2.dp,
+                color = if (snapshot.userIsMarker) MarkerRed else CardWarmStroke,
+                shape = RoundedCornerShape(50),
+            )
+            .padding(horizontal = 18.dp, vertical = 7.dp),
     ) {
+        Text(
+            text = if (snapshot.userIsMarker) {
+                stringResource(R.string.hud_you_are_in)
+            } else {
+                stringResource(R.string.hud_in_the_middle)
+            },
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 15.sp,
+                color = if (snapshot.userIsMarker) MarkerRed else SunGold,
+                letterSpacing = 0.8.sp,
+            ),
+        )
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(16.dp))
-                .background(AsphaltEspresso.copy(alpha = 0.84f))
-                .border(
-                    width = 1.2.dp,
-                    color = if (snapshot.userIsMarker) MarkerRed else CardWarmStroke,
-                    shape = RoundedCornerShape(16.dp),
-                )
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-        ) {
-            // Mode / role badge
-            Column {
-                Text(
-                    text = if (snapshot.userIsMarker) {
-                        stringResource(R.string.hud_you_are_in)
-                    } else {
-                        stringResource(R.string.hud_in_the_middle)
-                    },
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 15.sp,
-                        color = if (snapshot.userIsMarker) MarkerRed else SunGold,
-                        letterSpacing = 0.6.sp,
-                    ),
-                )
-                Text(
-                    text = if (snapshot.isTrainingMode) "DRILL" else "LVL ${snapshot.markerSpeedLevel} SPD",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        color = ChalkMuted,
-                        fontSize = 9.sp,
-                    ),
-                )
-            }
-
-            // Passes counter 0/15
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(CardWarmElevated.copy(alpha = 0.9f))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.SportsSoccer,
-                    contentDescription = null,
-                    tint = PitchBlue,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "${snapshot.passes}/${snapshot.targetPasses}",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        color = ChalkCream,
-                        fontSize = 20.sp,
-                    ),
-                    modifier = Modifier.testTag("passes_counter"),
-                )
-            }
-
-            // Timer 2:49
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Rounded.Timer,
-                    contentDescription = null,
-                    tint = SunGold,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(modifier = Modifier.width(3.dp))
-                Text(
-                    text = if (snapshot.isTrainingMode) "∞" else formatTimer(snapshot.timeRemainingSeconds),
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        color = if (snapshot.timeRemainingSeconds < 25f && !snapshot.isTrainingMode) {
-                            MarkerRed
-                        } else {
-                            ChalkCream
-                        },
-                        fontSize = 19.sp,
-                    ),
-                    modifier = Modifier.testTag("match_timer"),
-                )
-            }
-        }
-
-        // Pause button (>=48.dp touch target)
-        IconButton(
-            onClick = onPauseClick,
-            modifier = Modifier
-                .clip(CircleShape)
-                .background(AsphaltEspresso.copy(alpha = 0.86f))
-                .border(1.2.dp, CardWarmStroke, CircleShape)
-                .testTag("pause_button"),
+                .clip(RoundedCornerShape(50))
+                .background(CardWarmElevated.copy(alpha = 0.9f))
+                .padding(horizontal = 10.dp, vertical = 3.dp),
         ) {
             Icon(
-                imageVector = Icons.Rounded.Pause,
-                contentDescription = stringResource(R.string.cd_pause_game),
-                tint = ChalkCream,
-                modifier = Modifier.size(24.dp),
+                imageVector = Icons.Rounded.SportsSoccer,
+                contentDescription = null,
+                tint = PitchBlue,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = "Passes ${snapshot.passes}/${snapshot.targetPasses}",
+                style = MaterialTheme.typography.titleLarge.copy(
+                    color = ChalkCream,
+                    fontSize = 16.sp,
+                ),
+                modifier = Modifier.testTag("passes_counter"),
             )
         }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Rounded.Timer,
+                contentDescription = null,
+                tint = SunGold,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = if (snapshot.isTrainingMode) "∞" else formatTimer(snapshot.timeRemainingSeconds),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    color = if (snapshot.timeRemainingSeconds < 25f && !snapshot.isTrainingMode) {
+                        MarkerRed
+                    } else {
+                        ChalkCream
+                    },
+                    fontSize = 16.sp,
+                ),
+                modifier = Modifier.testTag("match_timer"),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaminaBar(
+    stamina: Float,
+    modifier: Modifier = Modifier,
+) {
+    val barColor = if (stamina < 0.42f) MarkerRed else SunGold
+    Box(
+        modifier = modifier
+            .width(66.dp)
+            .height(7.dp)
+            .clip(RoundedCornerShape(50))
+            .background(AsphaltEspresso.copy(alpha = 0.72f))
+            .border(1.dp, ChalkCream.copy(alpha = 0.4f), RoundedCornerShape(50)),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(stamina.coerceIn(0f, 1f))
+                .height(7.dp)
+                .clip(RoundedCornerShape(50))
+                .background(barColor),
+        )
     }
 }
 
@@ -416,7 +434,7 @@ private fun VirtualJoystick(
     onJoystickChanged: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val baseSize = 122.dp
+    val baseSize = 140.dp
     var thumbOffset by remember { mutableStateOf(Offset.Zero) }
 
     Box(
@@ -487,6 +505,7 @@ private fun ActionRoundButton(
     label: String,
     icon: ImageVector,
     accentColor: Color,
+    buttonSizeDp: androidx.compose.ui.unit.Dp,
     highlight: Boolean,
     cooldownRatio: Float,
     onClick: () -> Unit,
@@ -494,16 +513,15 @@ private fun ActionRoundButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val sizeDp = if (highlight) 82.dp else 74.dp
 
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .size(sizeDp)
+            .size(buttonSizeDp)
             .clip(CircleShape)
             .background(
                 if (pressed) accentColor.copy(alpha = 0.78f)
-                else accentColor.copy(alpha = if (highlight) 0.56f else 0.38f)
+                else accentColor.copy(alpha = if (highlight) 0.52f else 0.34f)
             )
             .border(
                 width = if (highlight) 3.dp else 2.dp,
@@ -570,73 +588,74 @@ private fun MatchOverlayCard(
         modifier = Modifier
             .fillMaxSize()
             .background(AsphaltEspresso.copy(alpha = 0.68f))
-            .padding(24.dp),
+            .padding(16.dp),
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             modifier = Modifier
+                .widthIn(max = 420.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(CardWarmDark)
-                .border(2.dp, accentColor.copy(alpha = 0.8f), RoundedCornerShape(26.dp))
-                .padding(24.dp),
+                .border(2.dp, accentColor.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 22.dp, vertical = 16.dp),
         ) {
             if (badgeIcon != null) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(SunGold.copy(alpha = 0.2f))
                         .border(2.dp, SunGold, CircleShape),
                 ) {
-                    Icon(badgeIcon, contentDescription = null, tint = SunGold, modifier = Modifier.size(38.dp))
+                    Icon(badgeIcon, contentDescription = null, tint = SunGold, modifier = Modifier.size(28.dp))
                 }
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
 
             Text(
                 text = title,
                 style = MaterialTheme.typography.displayMedium.copy(
                     color = accentColor,
-                    fontSize = 42.sp,
+                    fontSize = 34.sp,
                     letterSpacing = 1.4.sp,
                 ),
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodyLarge.copy(color = ChalkCream),
             )
 
             if (coinsEarned != null && coinsEarned > 0) {
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(CardWarmElevated)
                         .border(1.5.dp, SunGold, RoundedCornerShape(50))
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                 ) {
-                    Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = SunGold, modifier = Modifier.size(22.dp))
+                    Icon(Icons.Rounded.MonetizationOn, contentDescription = null, tint = SunGold, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "+$coinsEarned COINS",
-                        style = MaterialTheme.typography.titleLarge.copy(color = SunGold),
+                        style = MaterialTheme.typography.titleLarge.copy(color = SunGold, fontSize = 18.sp),
                     )
                 }
             }
 
             if (statsLine != null) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = statsLine,
                     style = MaterialTheme.typography.bodyMedium.copy(color = ChalkMuted),
                 )
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             OrangeActionButton(
                 text = primaryText,

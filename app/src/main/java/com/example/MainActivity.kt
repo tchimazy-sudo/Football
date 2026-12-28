@@ -1,11 +1,16 @@
 package com.example
 
+import android.content.pm.ActivityInfo
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
 @Composable
 private fun RondoYardApp(
     vm: GameViewModel = viewModel(),
@@ -70,6 +76,22 @@ private fun RondoYardApp(
     val screen by vm.currentScreen.collectAsStateWithLifecycle()
     val matchState by vm.matchState.collectAsStateWithLifecycle()
     val toast by vm.toastMessage.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+
+    // Keep Home/menus portrait, rotate to sensorLandscape + fullscreen immersive mode during match
+    LaunchedEffect(screen, activity) {
+        val act = activity ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+        if (screen == AppScreen.GAMEPLAY) {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 
     LaunchedEffect(toast) {
         if (toast != null) {

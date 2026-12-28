@@ -45,23 +45,27 @@ import kotlin.random.Random
 private class IsoProjector(
     val width: Float,
     val height: Float,
-    val shakeX: Float,
-    val shakeY: Float,
+    val camOffsetX: Float,
+    val camOffsetY: Float,
 ) {
-    // 45-degree isometric camera looking down at the yard
-    val centerX = width * 0.5f + shakeX
-    val centerY = height * 0.56f + shakeY
-    val pitchHalfW = width * 0.45f
-    val pitchHalfH = height * 0.275f
+    val isLandscape = width > height
+    // 45-degree isometric camera, wide-view adjusted for landscape so whole yard fits cleanly
+    val centerX = width * 0.5f + camOffsetX
+    val centerY = (if (isLandscape) height * 0.60f else height * 0.56f) + camOffsetY
+    val pitchHalfW = if (isLandscape) width * 0.34f else width * 0.45f
+    val pitchHalfH = if (isLandscape) height * 0.30f else height * 0.275f
 
     fun project(wx: Float, wy: Float, wz: Float = 0f): Offset {
-        val perspective = 1f + wy * 0.19f
+        val perspective = 1f + wy * (if (isLandscape) 0.16f else 0.19f)
         val sx = centerX + wx * pitchHalfW * perspective
-        val sy = centerY + wy * pitchHalfH * (0.93f + wy * 0.09f) - wz * pitchHalfH * 1.15f
+        val sy = centerY + wy * pitchHalfH * (0.93f + wy * 0.08f) - wz * pitchHalfH * 1.15f
         return Offset(sx, sy)
     }
 
-    fun scaleAt(wy: Float): Float = (0.88f + wy * 0.20f) * (width / 412f).coerceIn(0.82f, 1.38f)
+    fun scaleAt(wy: Float): Float {
+        val base = if (isLandscape) (height / 420f).coerceIn(0.68f, 1.10f) else (width / 412f).coerceIn(0.82f, 1.38f)
+        return (0.86f + wy * 0.18f) * base
+    }
 }
 
 private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -268,10 +272,10 @@ fun DrawScope.drawStreetRondoScene(
     @Suppress("UNUSED_PARAMETER") equippedKit: ShopItem,
     equippedBall: ShopItem,
 ) {
-    val shakeAmt = snapshot.screenShake * 10f
-    val shakeX = if (shakeAmt > 0.1f) sin(snapshot.elapsedTime * 55f) * shakeAmt else 0f
-    val shakeY = if (shakeAmt > 0.1f) cos(snapshot.elapsedTime * 48f) * shakeAmt * 0.7f else 0f
-    val proj = IsoProjector(size.width, size.height, shakeX, shakeY)
+    // Smooth ball-following lerp camera, strictly zero shake
+    val camOffsetX = snapshot.cameraOffsetX * size.width
+    val camOffsetY = snapshot.cameraOffsetY * size.height
+    val proj = IsoProjector(size.width, size.height, camOffsetX, camOffsetY)
 
     // 1. Rich textured dusty dirt ground (NOT flat, NOT green)
     drawTexturedDirtGround(proj, snapshot.venue)
@@ -1091,29 +1095,43 @@ private fun DrawScope.drawStreetPlayerDLS(
         )
     }
 
-    // Animation kinematics (realistic athletic run cycle)
+    // Animation kinematics (realistic athletic run cycle, sprint/dash lean, idle bounce, lunge & control)
     val speed = kotlin.math.hypot(p.vx, p.vy)
-    val moveAmp = (speed * 1.4f).coerceIn(0f, 1f)
-    val stride = sin(p.walkPhase) * 10.5f * s * moveAmp
-    val kickForward = sin(p.kickAnim * PI.toFloat()) * 13f * s
-    val bob = abs(cos(p.walkPhase)) * 3.0f * s * moveAmp
-    val leanX = p.facingX * 2.5f * s * moveAmp
+    val moveAmp = (speed * 1.45f).coerceIn(0f, 1f)
+    val idleBounce = if (moveAmp < 0.15f) sin(elapsed * 3.8f + p.number) * 1.8f * s else 0f
+    val stride = sin(p.walkPhase) * 11.5f * s * moveAmp
+    val kickForward = sin(p.kickAnim * PI.toFloat()) * 14f * s
+    val lungeReach = sin(p.lungeAnim * PI.toFloat()) * 18f * s
+    val controlDip = sin(p.controlAnim * PI.toFloat()) * 3.5f * s
+    val bob = abs(cos(p.walkPhase)) * 3.2f * s * moveAmp + idleBounce - controlDip
+
+    // Body leans forward when sprinting, leans even more during Dash!
+    val leanFactor = when {
+        p.dashTimer > 0f -> 9.2f
+        moveAmp > 0.55f -> 5.8f
+        else -> 2.4f
+    }
+    val leanX = p.facingX * leanFactor * s * moveAmp.coerceAtLeast(if (p.dashTimer > 0f) 1f else 0f)
+    val leanY = p.facingY * (leanFactor * 0.35f) * s * moveAmp
 
     val hipY = foot.y - 31f * s - bob
-    val shoulderY = foot.y - 54f * s - bob
-    val neckY = foot.y - 57f * s - bob
-    val headCenter = Offset(foot.x + leanX * 0.6f, foot.y - 66f * s - bob)
+    val shoulderY = foot.y - 54f * s - bob + leanY
+    val neckY = foot.y - 57f * s - bob + leanY
+    val headCenter = Offset(foot.x + leanX * 0.95f, foot.y - 66f * s - bob + leanY * 1.1f)
 
     // Left / Right leg joints (hip -> knee -> ankle -> boot)
     val lHip = Offset(foot.x - 5.5f * s, hipY)
     val rHip = Offset(foot.x + 5.5f * s, hipY)
-    val lFoot = Offset(foot.x - 6.2f * s + stride * 0.32f, foot.y - bob * 0.2f + stride * 0.45f)
+    val lFoot = Offset(foot.x - 6.2f * s + stride * 0.34f, foot.y - bob * 0.15f + stride * 0.48f)
     val rFoot = Offset(
-        foot.x + 6.2f * s - stride * 0.32f + p.facingX * kickForward * 0.65f,
-        foot.y - bob * 0.2f - stride * 0.45f - kickForward * 0.45f,
+        foot.x + 6.2f * s - stride * 0.34f + p.facingX * (kickForward * 0.72f + lungeReach * 0.95f),
+        foot.y - bob * 0.15f - stride * 0.48f - kickForward * 0.45f + p.facingY * lungeReach * 0.52f,
     )
-    val lKnee = Offset((lHip.x + lFoot.x) * 0.5f - 1.0f * s, (lHip.y + lFoot.y) * 0.5f - abs(stride) * 0.14f)
-    val rKnee = Offset((rHip.x + rFoot.x) * 0.5f + 1.0f * s + p.facingX * kickForward * 0.25f, (rHip.y + rFoot.y) * 0.5f - abs(stride) * 0.14f - kickForward * 0.2f)
+    val lKnee = Offset((lHip.x + lFoot.x) * 0.5f - 1.0f * s, (lHip.y + lFoot.y) * 0.5f - abs(stride) * 0.15f)
+    val rKnee = Offset(
+        (rHip.x + rFoot.x) * 0.5f + 1.0f * s + p.facingX * (kickForward + lungeReach) * 0.25f,
+        (rHip.y + rFoot.y) * 0.5f - abs(stride) * 0.15f - kickForward * 0.22f,
+    )
 
     // 3. Legs (sculpted thigh, knee, calf, sock, and detailed colored boot/sneaker)
     drawAthleticLeg(lHip, lKnee, lFoot, outfit, s, facingX = p.facingX)
@@ -1121,8 +1139,8 @@ private fun DrawScope.drawStreetPlayerDLS(
 
     // 4. Tailored shorts (two distinct pant legs + waist band shadow)
     val shortsPath = Path().apply {
-        moveTo(foot.x - 10.5f * s, hipY - 4f * s)
-        lineTo(foot.x + 10.5f * s, hipY - 4f * s)
+        moveTo(foot.x - 10.5f * s + leanX * 0.18f, hipY - 4f * s)
+        lineTo(foot.x + 10.5f * s + leanX * 0.18f, hipY - 4f * s)
         lineTo(foot.x + 12f * s, hipY + 9.5f * s)
         lineTo(foot.x + 1.2f * s, hipY + 9.5f * s)
         lineTo(foot.x, hipY + 4.5f * s)
@@ -1140,48 +1158,46 @@ private fun DrawScope.drawStreetPlayerDLS(
     )
     drawPath(shortsPath, color = Color(0xFF120B07).copy(alpha = 0.25f), style = Stroke(width = 1.0f * s))
 
-    // 5. Back arm (upper arm, forearm, hand)
-    val armSwing = stride * 0.85f
+    // 5. Back arm (swings opposite to legs; raises & waves when teammate calls for ball!)
+    val armSwing = stride * 0.95f
     drawAthleticArm(
-        shoulder = Offset(foot.x - 12.2f * s + leanX * 0.3f, shoulderY + 2f * s),
-        elbow = Offset(foot.x - 15.8f * s - armSwing * 0.28f, shoulderY + 12f * s + armSwing * 0.25f),
-        hand = Offset(foot.x - 14.5f * s - armSwing * 0.45f, shoulderY + 21f * s + armSwing * 0.45f),
+        shoulder = Offset(foot.x - 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
+        elbow = Offset(foot.x - 15.8f * s + leanX * 0.35f - armSwing * 0.30f, shoulderY + 12f * s + armSwing * 0.28f),
+        hand = Offset(foot.x - 14.5f * s + leanX * 0.2f - armSwing * 0.50f, shoulderY + 21f * s + armSwing * 0.48f),
         outfit = outfit,
         s = s,
         isSunlitSide = true,
     )
 
-    // 6. Athletic contoured torso (broad shoulders tapering into waist, 3D shaded)
+    // 6. Athletic contoured torso (broad shoulders tapering into waist, leaning forward when running/dashing)
     val torsoPath = Path().apply {
-        moveTo(foot.x - 13.5f * s + leanX * 0.3f, shoulderY + 1.5f * s)
-        quadraticTo(foot.x + leanX * 0.4f, shoulderY - 3.5f * s, foot.x + 13.5f * s + leanX * 0.3f, shoulderY + 1.5f * s)
-        lineTo(foot.x + 10.2f * s, hipY - 2f * s)
-        lineTo(foot.x - 10.2f * s, hipY - 2f * s)
+        moveTo(foot.x - 13.5f * s + leanX * 0.65f, shoulderY + 1.5f * s)
+        quadraticTo(foot.x + leanX * 0.72f, shoulderY - 3.5f * s, foot.x + 13.5f * s + leanX * 0.65f, shoulderY + 1.5f * s)
+        lineTo(foot.x + 10.2f * s + leanX * 0.15f, hipY - 2f * s)
+        lineTo(foot.x - 10.2f * s + leanX * 0.15f, hipY - 2f * s)
         close()
     }
     drawPath(
         torsoPath,
         brush = Brush.horizontalGradient(
             listOf(outfit.shirtHighlight, outfit.shirtColor, outfit.shirtShade),
-            startX = foot.x - 14f * s,
-            endX = foot.x + 14f * s,
+            startX = foot.x - 14f * s + leanX * 0.3f,
+            endX = foot.x + 14f * s + leanX * 0.3f,
         ),
     )
-    // Subtle shoulder / chest depth fold shadows
     drawLine(
         color = Color(0xFF1A0D07).copy(alpha = 0.2f),
-        start = Offset(foot.x - 8f * s, hipY - 3f * s),
-        end = Offset(foot.x + 8f * s, hipY - 3f * s),
+        start = Offset(foot.x - 8f * s + leanX * 0.15f, hipY - 3f * s),
+        end = Offset(foot.x + 8f * s + leanX * 0.15f, hipY - 3f * s),
         strokeWidth = 1.6f * s,
     )
-    // Neckline / collar (scoop for vest, crew neck for t-shirt)
     if (outfit.isVest) {
         drawArc(
             color = outfit.skinColor,
             startAngle = 0f,
             sweepAngle = 180f,
             useCenter = true,
-            topLeft = Offset(foot.x - 6.2f * s, shoulderY - 2f * s),
+            topLeft = Offset(foot.x - 6.2f * s + leanX * 0.62f, shoulderY - 2f * s),
             size = Size(12.4f * s, 9f * s),
         )
     } else {
@@ -1190,21 +1206,33 @@ private fun DrawScope.drawStreetPlayerDLS(
             startAngle = 0f,
             sweepAngle = 180f,
             useCenter = false,
-            topLeft = Offset(foot.x - 5.2f * s, shoulderY - 2.2f * s),
+            topLeft = Offset(foot.x - 5.2f * s + leanX * 0.62f, shoulderY - 2.2f * s),
             size = Size(10.4f * s, 6f * s),
             style = Stroke(width = 1.8f * s),
         )
     }
 
-    // 7. Front arm
-    drawAthleticArm(
-        shoulder = Offset(foot.x + 12.2f * s + leanX * 0.3f, shoulderY + 2f * s),
-        elbow = Offset(foot.x + 15.8f * s + armSwing * 0.28f, shoulderY + 12f * s - armSwing * 0.25f),
-        hand = Offset(foot.x + 14.5f * s + armSwing * 0.45f, shoulderY + 21f * s - armSwing * 0.45f),
-        outfit = outfit,
-        s = s,
-        isSunlitSide = false,
-    )
+    // 7. Front arm: raises hand and waves when teammate is open & calling for ball!
+    if (p.callingForBall) {
+        val wave = sin(elapsed * 8.5f + p.number) * 4.5f * s
+        drawAthleticArm(
+            shoulder = Offset(foot.x + 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
+            elbow = Offset(foot.x + 17.5f * s + wave * 0.4f, shoulderY - 10f * s),
+            hand = Offset(foot.x + 15.2f * s + wave, shoulderY - 22f * s),
+            outfit = outfit,
+            s = s,
+            isSunlitSide = false,
+        )
+    } else {
+        drawAthleticArm(
+            shoulder = Offset(foot.x + 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
+            elbow = Offset(foot.x + 15.8f * s + leanX * 0.35f + armSwing * 0.30f, shoulderY + 12f * s - armSwing * 0.28f),
+            hand = Offset(foot.x + 14.5f * s + leanX * 0.2f + armSwing * 0.50f, shoulderY + 21f * s - armSwing * 0.48f),
+            outfit = outfit,
+            s = s,
+            isSunlitSide = false,
+        )
+    }
 
     // Dash burst ring
     if (p.dashTimer > 0f) {
@@ -1226,21 +1254,21 @@ private fun DrawScope.drawStreetPlayerDLS(
     // 9. Head with 3D sunlit skin shading, ears, subtle face features & unique hairstyle!
     drawDetailedHeadAndHair(headCenter, outfit, p.facingX, p.facingY, elapsed, s)
 
-    // 10. Small clean floating name tag above head (compact DLS style!)
+    // 10. Small readable floating name tag above head (tuned for both portrait & landscape)
     val label = p.name
-    val badgeY = headCenter.y - 16.5f * s
+    val badgeY = headCenter.y - 17.5f * s
     drawContext.canvas.nativeCanvas.apply {
-        labelTextPaint.textSize = (10.5f * s).coerceIn(19f, 29f)
+        labelTextPaint.textSize = (if (proj.isLandscape) 12.5f * s else 10.8f * s).coerceIn(21f, 30f)
         val textW = labelTextPaint.measureText(label)
-        val padH = 7.5f * s
-        val pillH = 15.5f * s
+        val padH = 8.0f * s
+        val pillH = (if (proj.isLandscape) 17.5f else 15.5f) * s
         val pillTop = badgeY - pillH * 0.72f
         val pillBottom = pillTop + pillH
 
         labelBgPaint.color = when {
-            p.isMarker -> 0xD8B91C1C.toInt()
-            p.isUser -> 0xCC111827.toInt()
-            else -> 0xA619100B.toInt()
+            p.isMarker -> 0xE0B91C1C.toInt()
+            p.isUser -> 0xD8111827.toInt()
+            else -> 0xB819100B.toInt()
         }
         drawRoundRect(
             headCenter.x - textW * 0.5f - padH,
