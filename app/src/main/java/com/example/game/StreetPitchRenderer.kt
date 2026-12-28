@@ -1,5 +1,6 @@
 package com.example.game
 
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.ui.geometry.CornerRadius
@@ -7,13 +8,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import com.example.model.BallState
 import com.example.model.MatchSnapshot
 import com.example.model.PlayerEntity
@@ -22,9 +27,6 @@ import com.example.model.VenueType
 import com.example.ui.theme.BrickRed
 import com.example.ui.theme.BrickShadow
 import com.example.ui.theme.ChalkCream
-import com.example.ui.theme.DirtOchreDark
-import com.example.ui.theme.DirtOchreLight
-import com.example.ui.theme.DirtOchreMid
 import com.example.ui.theme.GrassDry
 import com.example.ui.theme.MarkerRed
 import com.example.ui.theme.MarkerRedLight
@@ -33,8 +35,12 @@ import com.example.ui.theme.SunGold
 import com.example.ui.theme.TyreCharcoal
 import com.example.ui.theme.TyreHighlight
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 private class IsoProjector(
     val width: Float,
@@ -42,19 +48,20 @@ private class IsoProjector(
     val shakeX: Float,
     val shakeY: Float,
 ) {
+    // 45-degree isometric camera looking down at the yard
     val centerX = width * 0.5f + shakeX
-    val centerY = height * 0.55f + shakeY
-    val pitchHalfW = width * 0.44f
-    val pitchHalfH = height * 0.255f
+    val centerY = height * 0.56f + shakeY
+    val pitchHalfW = width * 0.45f
+    val pitchHalfH = height * 0.275f
 
     fun project(wx: Float, wy: Float, wz: Float = 0f): Offset {
-        val perspective = 1f + wy * 0.16f
+        val perspective = 1f + wy * 0.19f
         val sx = centerX + wx * pitchHalfW * perspective
-        val sy = centerY + wy * pitchHalfH * (0.94f + wy * 0.08f) - wz * pitchHalfH * 1.1f
+        val sy = centerY + wy * pitchHalfH * (0.93f + wy * 0.09f) - wz * pitchHalfH * 1.15f
         return Offset(sx, sy)
     }
 
-    fun scaleAt(wy: Float): Float = (0.86f + wy * 0.18f) * (width / 412f).coerceIn(0.8f, 1.35f)
+    fun scaleAt(wy: Float): Float = (0.88f + wy * 0.20f) * (width / 412f).coerceIn(0.82f, 1.38f)
 }
 
 private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -63,15 +70,202 @@ private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
 }
 
 private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
 private val calloutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
     textAlign = Paint.Align.CENTER
     typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     setShadowLayer(6f, 0f, 3f, 0xCC1A0C06.toInt())
 }
 
+// Cached photographic dirt grain texture (created once, zero per-frame allocations)
+private var cachedDirtTexture: ImageBitmap? = null
+
+private fun getOrCreateDirtTexture(): ImageBitmap {
+    cachedDirtTexture?.let { return it }
+    val w = 320
+    val h = 320
+    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    val rng = Random(4207)
+
+    // Smooth low-frequency dust patches using value-noise grid
+    val grid = 16
+    val noise = FloatArray(grid * grid) { rng.nextFloat() }
+    val fineGrid = 32
+    val fineNoise = FloatArray(fineGrid * fineGrid) { rng.nextFloat() }
+
+    fun sample(arr: FloatArray, g: Int, u: Float, v: Float): Float {
+        val gx = u * g
+        val gy = v * g
+        val x0 = gx.toInt() % g
+        val y0 = gy.toInt() % g
+        val x1 = (x0 + 1) % g
+        val y1 = (y0 + 1) % g
+        val fx = gx - gx.toInt()
+        val fy = gy - gy.toInt()
+        val sx = fx * fx * (3f - 2f * fx)
+        val sy = fy * fy * (3f - 2f * fy)
+        val a = arr[y0 * g + x0]
+        val b = arr[y0 * g + x1]
+        val c = arr[y1 * g + x0]
+        val d = arr[y1 * g + x1]
+        return (a + (b - a) * sx) + ((c + (d - c) * sx) - (a + (b - a) * sx)) * sy
+    }
+
+    val pixels = IntArray(w * h)
+    for (y in 0 until h) {
+        val v = y.toFloat() / h
+        for (x in 0 until w) {
+            val u = x.toFloat() / w
+            val n1 = sample(noise, grid, u, v)
+            val n2 = sample(fineNoise, fineGrid, u, v)
+            val grit = (rng.nextFloat() - 0.5f) * 0.14f
+            val shade = (n1 * 0.55f + n2 * 0.45f + grit).coerceIn(0f, 1f)
+
+            // Warm dusty brown earth range: deep reddish earth -> sunlit ochre sand
+            val r = (142 + shade * 68).toInt().coerceIn(0, 255)
+            val g = (88 + shade * 56).toInt().coerceIn(0, 255)
+            val b = (49 + shade * 38).toInt().coerceIn(0, 255)
+            pixels[y * w + x] = android.graphics.Color.rgb(r, g, b)
+        }
+    }
+    bmp.setPixels(pixels, 0, w, 0, 0, w, h)
+    val image = bmp.asImageBitmap()
+    cachedDirtTexture = image
+    return image
+}
+
+private enum class HairStyle {
+    SHORT_CUT,
+    DREADLOCKS,
+    BALD,
+    CAP,
+    HIGH_FADE,
+}
+
+private data class StreetOutfit(
+    val shirtColor: Color,
+    val shirtShade: Color,
+    val shirtHighlight: Color,
+    val shortsColor: Color,
+    val shortsShade: Color,
+    val skinColor: Color,
+    val skinShade: Color,
+    val skinHighlight: Color,
+    val bootColor: Color,
+    val bootAccent: Color,
+    val sockColor: Color,
+    val hairStyle: HairStyle,
+    val hairColor: Color,
+    val isVest: Boolean = false,
+    val capColor: Color = Color(0xFF2B2D42),
+)
+
+private fun streetOutfitFor(p: PlayerEntity): StreetOutfit {
+    return when {
+        p.id == RondoGameEngine.USER_ID -> StreetOutfit(
+            // YOU: blue t-shirt, white shorts, short cut, white/gold boots
+            shirtColor = Color(0xFF1F74CF),
+            shirtShade = Color(0xFF114685),
+            shirtHighlight = Color(0xFF5CA8FF),
+            shortsColor = Color(0xFFF3EEE5),
+            shortsShade = Color(0xFFC5BBA8),
+            skinColor = Color(0xFF7B4A2E),
+            skinShade = Color(0xFF4F2B18),
+            skinHighlight = Color(0xFFA96F4A),
+            bootColor = Color(0xFFF7F4EE),
+            bootAccent = Color(0xFFF29E2E),
+            sockColor = Color(0xFF1B1B1D),
+            hairStyle = HairStyle.SHORT_CUT,
+            hairColor = Color(0xFF1B130E),
+        )
+        p.id == RondoGameEngine.MARKER_AI_ID -> StreetOutfit(
+            // Tawanda: red t-shirt, black shorts, dreadlocks, neon/red boots
+            shirtColor = Color(0xFFD62E2E),
+            shirtShade = Color(0xFF8C1414),
+            shirtHighlight = Color(0xFFFF6B6B),
+            shortsColor = Color(0xFF222020),
+            shortsShade = Color(0xFF0E0D0D),
+            skinColor = Color(0xFF5C321C),
+            skinShade = Color(0xFF391C0E),
+            skinHighlight = Color(0xFF855033),
+            bootColor = Color(0xFF1E1D1B),
+            bootAccent = Color(0xFFFF4D4D),
+            sockColor = Color(0xFFD62E2E),
+            hairStyle = HairStyle.DREADLOCKS,
+            hairColor = Color(0xFF1A110C),
+        )
+        p.id == "tino" -> StreetOutfit(
+            // Tino: green t-shirt, dark grey shorts, cap, lime sneakers
+            shirtColor = Color(0xFF2B8A4E),
+            shirtShade = Color(0xFF18552F),
+            shirtHighlight = Color(0xFF55BA78),
+            shortsColor = Color(0xFF3B3F46),
+            shortsShade = Color(0xFF22252A),
+            skinColor = Color(0xFF8E5A3A),
+            skinShade = Color(0xFF5F3821),
+            skinHighlight = Color(0xFFBE835E),
+            bootColor = Color(0xFF9EF01A),
+            bootAccent = Color(0xFF1A2A10),
+            sockColor = Color(0xFFECE8DF),
+            hairStyle = HairStyle.CAP,
+            hairColor = Color(0xFF1A120D),
+            capColor = Color(0xFF262930),
+        )
+        p.id == "kuda" -> StreetOutfit(
+            // Kuda: yellow t-shirt, navy shorts, bald, royal blue boots
+            shirtColor = Color(0xFFF2BE22),
+            shirtShade = Color(0xFFB5860A),
+            shirtHighlight = Color(0xFFFFE066),
+            shortsColor = Color(0xFF24344D),
+            shortsShade = Color(0xFF131D2D),
+            skinColor = Color(0xFF6B3D24),
+            skinShade = Color(0xFF422212),
+            skinHighlight = Color(0xFF986040),
+            bootColor = Color(0xFF2563EB),
+            bootAccent = Color(0xFFFACC15),
+            sockColor = Color(0xFF1E1E22),
+            hairStyle = HairStyle.BALD,
+            hairColor = Color(0xFF1A120D),
+        )
+        p.id == "blessing" -> StreetOutfit(
+            // Blessing: white vest (tank top), olive/khaki shorts, dreadlocks, orange sneakers
+            shirtColor = Color(0xFFF4EFE6),
+            shirtShade = Color(0xFFC4BAAB),
+            shirtHighlight = Color(0xFFFFFFFF),
+            shortsColor = Color(0xFF6B654B),
+            shortsShade = Color(0xFF433E2D),
+            skinColor = Color(0xFF9C6949),
+            skinShade = Color(0xFF6D442B),
+            skinHighlight = Color(0xFFC99470),
+            bootColor = Color(0xFFF26419),
+            bootAccent = Color(0xFFFFFFFF),
+            sockColor = Color(0xFFF4EFE6),
+            hairStyle = HairStyle.DREADLOCKS,
+            hairColor = Color(0xFF231710),
+            isVest = true,
+        )
+        else -> StreetOutfit(
+            // Rudo: orange shirt, charcoal shorts, high-fade short cut, cyan/white boots
+            shirtColor = Color(0xFFE86A24),
+            shirtShade = Color(0xFF9E3E0B),
+            shirtHighlight = Color(0xFFFF9B5E),
+            shortsColor = Color(0xFF2F2D2E),
+            shortsShade = Color(0xFF191718),
+            skinColor = Color(0xFF75472C),
+            skinShade = Color(0xFF482816),
+            skinHighlight = Color(0xFFA16949),
+            bootColor = Color(0xFF0EA5E9),
+            bootAccent = Color(0xFFF8FAFC),
+            sockColor = Color(0xFF2B2826),
+            hairStyle = HairStyle.HIGH_FADE,
+            hairColor = Color(0xFF1B130E),
+        )
+    }
+}
+
 fun DrawScope.drawStreetRondoScene(
     snapshot: MatchSnapshot,
-    equippedKit: ShopItem,
+    @Suppress("UNUSED_PARAMETER") equippedKit: ShopItem,
     equippedBall: ShopItem,
 ) {
     val shakeAmt = snapshot.screenShake * 10f
@@ -79,26 +273,26 @@ fun DrawScope.drawStreetRondoScene(
     val shakeY = if (shakeAmt > 0.1f) cos(snapshot.elapsedTime * 48f) * shakeAmt * 0.7f else 0f
     val proj = IsoProjector(size.width, size.height, shakeX, shakeY)
 
-    // 1. Warm afternoon township ground & golden sun sky
-    drawWarmBackdrop(proj, snapshot.venue)
+    // 1. Rich textured dusty dirt ground (NOT flat, NOT green)
+    drawTexturedDirtGround(proj, snapshot.venue)
 
-    // 2. Venue architecture & props behind the pitch
+    // 2. Venue architecture, uneven chalk lines, footprints, tyres, plastic chair, bucket, washing line
     when (snapshot.venue) {
         VenueType.BEHIND_THE_HOUSE -> drawBehindTheHouseEnvironment(proj, snapshot.elapsedTime)
         VenueType.IN_THE_NEIGHBOURHOOD -> drawNeighbourhoodEnvironment(proj, snapshot.elapsedTime)
     }
 
-    // 3. Dust particles on ground
+    // 3. Dust particles
     drawDustParticles(proj, snapshot)
 
-    // 4. Ball flight trail
+    // 4. Subtle ball pass trail
     drawBallTrail(proj, snapshot.ball, equippedBall)
 
-    // 5. Depth-sorted players + ball so characters naturally overlap in 3D space
+    // 5. Depth-sorted proportional 3D street players + rolling ball
     val entities = mutableListOf<Pair<Float, () -> Unit>>()
     for (p in snapshot.players) {
         entities.add(p.y to {
-            drawPlayer3D(proj, p, equippedKit, snapshot.ball.ownerId == p.id, snapshot.elapsedTime)
+            drawStreetPlayerDLS(proj, p, snapshot.ball.ownerId == p.id, snapshot.elapsedTime)
         })
     }
     entities.add((snapshot.ball.y + 0.015f) to {
@@ -107,309 +301,324 @@ fun DrawScope.drawStreetRondoScene(
     entities.sortBy { it.first }
     entities.forEach { it.second() }
 
-    // 6. Foreground border tyres so bottom players sit convincingly inside the ring/yard
+    // 6. Foreground border tyres so bottom players sit cleanly inside the yard/ring
     when (snapshot.venue) {
-        VenueType.BEHIND_THE_HOUSE -> drawHouseForegroundTyres(proj)
+        VenueType.BEHIND_THE_HOUSE -> drawHouseForegroundProps(proj)
         VenueType.IN_THE_NEIGHBOURHOOD -> drawNeighbourhoodForegroundTyres(proj)
     }
 
-    // 7. Floating sunlit dust motes + warm afternoon sunbeam glaze
-    drawWarmSunGlaze(proj, snapshot.elapsedTime)
+    // 7. Warm golden afternoon sunbeam haze + floating dust motes
+    drawWarmSunGlaze(snapshot.elapsedTime)
 
-    // 8. Floating world callouts (+1, INTERCEPTED!, etc.)
+    // 8. Slight DLS-style cinematic vignette at screen edges
+    drawScreenVignette()
+
+    // 9. Floating world callouts
     drawCallouts(proj, snapshot)
 
-    // 9. Win celebration confetti overlay
+    // 10. Celebration confetti on Win
     if (snapshot.confetti.isNotEmpty()) {
         drawConfetti(snapshot)
     }
 }
 
-private fun DrawScope.drawWarmBackdrop(proj: IsoProjector, venue: VenueType) {
-    // Rich sunlit dirt horizon gradient (NO green stadium!)
+private fun DrawScope.drawTexturedDirtGround(proj: IsoProjector, venue: VenueType) {
+    val tex = getOrCreateDirtTexture()
+    // Draw tiled procedural dirt texture across the entire play canvas
+    val tileW = (size.width * 0.72f).roundToInt().coerceAtLeast(1)
+    val tileH = (size.height * 0.36f).roundToInt().coerceAtLeast(1)
+    var y = 0
+    while (y < size.height.toInt()) {
+        var x = 0
+        while (x < size.width.toInt()) {
+            drawImage(
+                image = tex,
+                dstOffset = IntOffset(x, y),
+                dstSize = IntSize(tileW, tileH),
+            )
+            x += tileW
+        }
+        y += tileH
+    }
+
+    // Warm golden-afternoon directional light wash (bright top-left, warmer deep brown bottom-right)
     drawRect(
-        brush = Brush.verticalGradient(
+        brush = Brush.linearGradient(
             colors = if (venue == VenueType.BEHIND_THE_HOUSE) {
                 listOf(
-                    Color(0xFF7B3F22),
-                    Color(0xFFA96134),
-                    Color(0xFFCA8347),
-                    Color(0xFFBD763C),
-                    Color(0xFF8C4E27),
+                    Color(0xFFFFD180).copy(alpha = 0.22f),
+                    Color(0xFFCC8649).copy(alpha = 0.14f),
+                    Color(0xFF6B3719).copy(alpha = 0.36f),
                 )
             } else {
                 listOf(
-                    Color(0xFFD99A4E),
-                    Color(0xFFBE7437),
-                    Color(0xFFC98345),
-                    Color(0xFFB36C34),
-                    Color(0xFF7A421E),
+                    Color(0xFFFFD57D).copy(alpha = 0.28f),
+                    Color(0xFFD18A4A).copy(alpha = 0.12f),
+                    Color(0xFF5F3015).copy(alpha = 0.38f),
                 )
-            }
+            },
+            start = Offset(0f, 0f),
+            end = Offset(size.width, size.height),
         )
     )
 
-    // Upper golden sunlight band
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(Color(0xFFFFD166).copy(alpha = 0.28f), Color.Transparent),
-            startY = 0f,
-            endY = size.height * 0.34f,
-        )
-    )
-
-    // Textured compacted dirt ground with soft radial warm glow in play zone
-    drawOval(
-        brush = Brush.radialGradient(
-            colors = listOf(
-                Color(0xFFE7B276).copy(alpha = 0.65f),
-                DirtOchreLight.copy(alpha = 0.45f),
-                DirtOchreDark.copy(alpha = 0.0f),
-            ),
-            center = Offset(proj.centerX, proj.centerY),
-            radius = proj.pitchHalfW * 1.45f,
-        ),
-        topLeft = Offset(proj.centerX - proj.pitchHalfW * 1.5f, proj.centerY - proj.pitchHalfH * 1.5f),
-        size = Size(proj.pitchHalfW * 3.0f, proj.pitchHalfH * 3.0f),
-    )
-
-    // Subtle organic earth patches & worn ruts so the ground looks real, not flat
+    // Mottled darker & lighter dusty earth patches across the yard
     val patches = listOf(
-        Triple(-0.45f, -0.25f, 0.26f),
-        Triple(0.38f, -0.18f, 0.32f),
-        Triple(-0.22f, 0.42f, 0.28f),
-        Triple(0.45f, 0.38f, 0.22f),
-        Triple(0.05f, 0.05f, 0.35f),
-        Triple(-0.62f, 0.15f, 0.20f),
+        Triple(-0.56f, -0.42f, 0.34f),
+        Triple(0.48f, -0.26f, 0.38f),
+        Triple(-0.34f, 0.44f, 0.36f),
+        Triple(0.54f, 0.38f, 0.30f),
+        Triple(0.02f, -0.04f, 0.42f),
+        Triple(-0.72f, 0.08f, 0.26f),
+        Triple(0.24f, 0.62f, 0.24f),
+        Triple(-0.08f, -0.58f, 0.28f),
     )
     patches.forEachIndexed { idx, (px, py, r) ->
         val c = proj.project(px, py)
+        val col = when (idx % 3) {
+            0 -> Color(0xFF5F3317).copy(alpha = 0.22f)
+            1 -> Color(0xFFE7B87B).copy(alpha = 0.20f)
+            else -> Color(0xFF7B4421).copy(alpha = 0.16f)
+        }
         drawOval(
-            color = if (idx % 2 == 0) DirtOchreDark.copy(alpha = 0.16f) else Color(0xFFF0C78E).copy(alpha = 0.15f),
-            topLeft = Offset(c.x - r * proj.pitchHalfW, c.y - r * proj.pitchHalfH * 0.65f),
-            size = Size(r * proj.pitchHalfW * 2f, r * proj.pitchHalfH * 1.3f),
+            brush = Brush.radialGradient(
+                listOf(col, col.copy(alpha = 0f)),
+                center = c,
+                radius = r * proj.pitchHalfW,
+            ),
+            topLeft = Offset(c.x - r * proj.pitchHalfW, c.y - r * proj.pitchHalfH * 0.72f),
+            size = Size(r * proj.pitchHalfW * 2f, r * proj.pitchHalfH * 1.44f),
         )
     }
 
-    // Scattered small gravel pebbles
-    val pebbles = listOf(
-        -0.78f to -0.35f, -0.3f to -0.7f, 0.22f to -0.76f, 0.72f to -0.28f,
-        -0.68f to 0.56f, 0.18f to 0.62f, 0.66f to 0.5f, -0.12f to -0.38f,
-        0.52f to 0.08f, -0.52f to 0.02f, 0.31f to -0.45f, -0.42f to 0.48f,
+    // Darker worn playing area inside the square / circle where feet scuff the dirt
+    val center = proj.project(0f, 0.02f)
+    drawOval(
+        brush = Brush.radialGradient(
+            listOf(
+                Color(0xFF4F2A13).copy(alpha = 0.32f),
+                Color(0xFF6B3A1B).copy(alpha = 0.18f),
+                Color.Transparent,
+            ),
+            center = center,
+            radius = proj.pitchHalfW * 0.92f,
+        ),
+        topLeft = Offset(center.x - proj.pitchHalfW * 0.95f, center.y - proj.pitchHalfH * 0.85f),
+        size = Size(proj.pitchHalfW * 1.9f, proj.pitchHalfH * 1.7f),
     )
-    pebbles.forEachIndexed { idx, (px, py) ->
-        val p = proj.project(px, py)
-        val s = (2.5f + (idx % 3) * 1.3f) * proj.scaleAt(py)
+
+    // Footprints & scuffed boot marks across the dusty square
+    val rng = Random(771)
+    for (i in 0 until 48) {
+        val fx = (rng.nextFloat() - 0.5f) * 1.56f
+        val fy = (rng.nextFloat() - 0.5f) * 1.42f
+        val pos = proj.project(fx, fy)
+        val sc = proj.scaleAt(fy)
+        val ang = rng.nextFloat() * 360f
+        rotate(ang, pivot = pos) {
+            // Heel + sole imprint
+            drawOval(
+                color = Color(0xFF3E1F0D).copy(alpha = 0.22f),
+                topLeft = Offset(pos.x - 4.5f * sc, pos.y - 2.1f * sc),
+                size = Size(6.5f * sc, 4.2f * sc),
+            )
+            drawOval(
+                color = Color(0xFF3E1F0D).copy(alpha = 0.18f),
+                topLeft = Offset(pos.x + 1.5f * sc, pos.y - 1.6f * sc),
+                size = Size(3.6f * sc, 3.2f * sc),
+            )
+        }
+    }
+
+    // Small scattered stones & pebbles with micro cast shadows
+    val stoneRng = Random(918)
+    for (i in 0 until 34) {
+        val sx = (stoneRng.nextFloat() - 0.5f) * 1.92f
+        val sy = (stoneRng.nextFloat() - 0.5f) * 1.78f
+        val p = proj.project(sx, sy)
+        val sz = (2.0f + stoneRng.nextFloat() * 3.4f) * proj.scaleAt(sy)
         drawOval(
-            color = Color(0xFF4A2C1B).copy(alpha = 0.35f),
-            topLeft = Offset(p.x + 2f, p.y + 1.5f),
-            size = Size(s * 1.8f, s),
+            color = Color(0xFF281207).copy(alpha = 0.42f),
+            topLeft = Offset(p.x + 2.2f, p.y + 1.5f),
+            size = Size(sz * 1.75f, sz * 0.9f),
         )
         drawOval(
-            color = if (idx % 2 == 0) Color(0xFF8C6952) else Color(0xFFBFA082),
+            color = when (i % 3) {
+                0 -> Color(0xFF9C7A60)
+                1 -> Color(0xFFCBB094)
+                else -> Color(0xFF6B4E3B)
+            },
             topLeft = Offset(p.x, p.y),
-            size = Size(s * 1.6f, s * 0.9f),
+            size = Size(sz * 1.55f, sz * 0.85f),
+        )
+        // Sun highlight speck
+        drawCircle(
+            color = Color(0xFFFFE7C2).copy(alpha = 0.35f),
+            radius = sz * 0.25f,
+            center = Offset(p.x + sz * 0.45f, p.y + sz * 0.28f),
         )
     }
 }
 
 private fun DrawScope.drawBehindTheHouseEnvironment(proj: IsoProjector, elapsed: Float) {
-    val tl = proj.project(-0.98f, -0.96f)
-    val tr = proj.project(0.98f, -0.96f)
+    val tl = proj.project(-0.98f, -0.94f)
+    val tr = proj.project(0.98f, -0.94f)
     val bl = proj.project(-0.98f, 0.92f)
-    val br = proj.project(0.98f, 0.92f)
 
-    // Warm compacted pitch pad inside the yard
-    val pitchPath = Path().apply {
-        moveTo(tl.x, tl.y)
-        lineTo(tr.x, tr.y)
-        lineTo(br.x, br.y)
-        lineTo(bl.x, bl.y)
+    // Subtle darker worn square floor pad
+    val sqTL = proj.project(-0.74f, -0.68f)
+    val sqTR = proj.project(0.74f, -0.68f)
+    val sqBL = proj.project(-0.74f, 0.72f)
+    val sqBR = proj.project(0.74f, 0.72f)
+    val wornSquare = Path().apply {
+        moveTo(sqTL.x, sqTL.y)
+        lineTo(sqTR.x, sqTR.y)
+        lineTo(sqBR.x, sqBR.y)
+        lineTo(sqBL.x, sqBL.y)
         close()
     }
-    drawPath(pitchPath, color = DirtOchreMid.copy(alpha = 0.55f))
+    drawPath(wornSquare, color = Color(0xFF4B2712).copy(alpha = 0.14f))
 
-    // Chalked square rondo box
-    val ctl = proj.project(-0.74f, -0.68f)
-    val ctr = proj.project(0.74f, -0.68f)
-    val cbl = proj.project(-0.74f, 0.72f)
-    val cbr = proj.project(0.74f, 0.72f)
-    val chalk = Path().apply {
-        moveTo(ctl.x, ctl.y)
-        lineTo(ctr.x, ctr.y)
-        lineTo(cbr.x, cbr.y)
-        lineTo(cbl.x, cbl.y)
-        close()
-    }
-    drawPath(chalk, color = ChalkCream.copy(alpha = 0.48f), style = Stroke(width = 4.5f))
+    // Uneven, dusty, hand-drawn white chalk square lines (like real lime chalk on dirt!)
+    drawChalkLine(sqTL, sqTR, seed = 11)
+    drawChalkLine(sqTR, sqBR, seed = 23)
+    drawChalkLine(sqBR, sqBL, seed = 37)
+    drawChalkLine(sqBL, sqTL, seed = 53)
 
-    // Center rondo spot ring
+    // Slightly faded center chalk ring
     val center = proj.project(0f, 0f)
-    drawOval(
-        color = ChalkCream.copy(alpha = 0.34f),
-        topLeft = Offset(center.x - 42f, center.y - 24f),
-        size = Size(84f, 48f),
-        style = Stroke(width = 3.5f),
+    drawChalkOval(center, 46f * proj.scaleAt(0f), 26f * proj.scaleAt(0f), seed = 71)
+
+    // Long soft shadow cast across the dirt by the back brick house wall & zinc roof
+    val wallShadow = Path().apply {
+        moveTo(0f, tl.y - 4f)
+        lineTo(size.width, tr.y - 4f)
+        lineTo(size.width, tr.y + 78f)
+        lineTo(size.width * 0.65f, tr.y + 92f)
+        lineTo(size.width * 0.18f, tl.y + 108f)
+        lineTo(0f, tl.y + 118f)
+        close()
+    }
+    drawPath(
+        wallShadow,
+        brush = Brush.verticalGradient(
+            listOf(Color(0xFF240F06).copy(alpha = 0.36f), Color(0xFF240F06).copy(alpha = 0.0f)),
+            startY = tl.y - 4f,
+            endY = tl.y + 118f,
+        ),
     )
 
-    // Long diagonal shadow cast by the house & brick wall from top-left afternoon sun
-    val wallShadow = Path().apply {
-        moveTo(tl.x, tl.y)
-        lineTo(tr.x, tr.y)
-        lineTo(tr.x + 110f, tr.y + 82f)
-        lineTo(tl.x + 65f, tl.y + 112f)
-        close()
-    }
-    drawPath(wallShadow, color = Color(0xFF2D1409).copy(alpha = 0.30f))
-
-    // Left brick wall shadow
+    // Soft side shadow from left yard wall
     val leftWallShadow = Path().apply {
         moveTo(tl.x, tl.y)
         lineTo(bl.x, bl.y)
-        lineTo(bl.x + 62f, bl.y + 20f)
-        lineTo(tl.x + 76f, tl.y + 34f)
+        lineTo(bl.x + 68f, bl.y + 16f)
+        lineTo(tl.x + 86f, tl.y + 38f)
         close()
     }
-    drawPath(leftWallShadow, color = Color(0xFF2D1409).copy(alpha = 0.28f))
-
-    // Back brick garden wall
-    drawBrickWall(
-        startX = proj.centerX - proj.pitchHalfW * 1.15f,
-        endX = proj.centerX + proj.pitchHalfW * 1.15f,
-        baseY = tl.y - 8f,
-        wallHeight = 76f,
+    drawPath(
+        leftWallShadow,
+        brush = Brush.horizontalGradient(
+            listOf(Color(0xFF240F06).copy(alpha = 0.30f), Color.Transparent),
+            startX = tl.x,
+            endX = tl.x + 92f,
+        ),
     )
 
-    // African township house sitting behind the brick wall
-    drawTownshipHouse(
-        centerX = proj.centerX - proj.pitchHalfW * 0.14f,
-        baseY = tl.y - 68f,
-        houseW = proj.pitchHalfW * 1.16f,
-        houseH = 92f,
+    // Brick house wall behind the yard (full width for immersive 45° backdrop)
+    drawBrickHouseWallWithZincRoof(
+        width = size.width,
+        baseY = tl.y - 6f,
     )
 
-    // Side shed / neighbour roof on far right
-    drawTownshipHouse(
-        centerX = proj.centerX + proj.pitchHalfW * 0.88f,
-        baseY = tl.y - 54f,
-        houseW = proj.pitchHalfW * 0.65f,
-        houseH = 68f,
-        wallColor = Color(0xFFD9B08C),
-        roofColor = Color(0xFF6B5344),
-    )
+    // Washing line strung on the right side behind the chalk line
+    val poleL = Offset(proj.centerX + proj.pitchHalfW * 0.38f, tl.y - 2f)
+    val poleR = Offset(proj.centerX + proj.pitchHalfW * 0.90f, tl.y + 24f)
+    // Pole shadows
+    drawLine(Color(0xFF240F06).copy(alpha = 0.28f), poleL, Offset(poleL.x + 42f, poleL.y + 18f), strokeWidth = 5f)
+    drawLine(Color(0xFF240F06).copy(alpha = 0.28f), poleR, Offset(poleR.x + 42f, poleR.y + 18f), strokeWidth = 5f)
+    drawLine(Color(0xFF4F3420), poleL, Offset(poleL.x, poleL.y - 72f), strokeWidth = 6f, cap = StrokeCap.Round)
+    drawLine(Color(0xFF4F3420), poleR, Offset(poleR.x, poleR.y - 68f), strokeWidth = 6f, cap = StrokeCap.Round)
 
-    // Washing line strung on the right side of the yard with gently swaying clothes
-    val poleL = Offset(proj.centerX + proj.pitchHalfW * 0.44f, tl.y - 10f)
-    val poleR = Offset(proj.centerX + proj.pitchHalfW * 0.86f, tl.y + 18f)
-    drawLine(Color(0xFF4A2E1A), poleL, Offset(poleL.x, poleL.y - 64f), strokeWidth = 5f)
-    drawLine(Color(0xFF4A2E1A), poleR, Offset(poleR.x, poleR.y - 62f), strokeWidth = 5f)
-    val lineTopL = Offset(poleL.x, poleL.y - 58f)
-    val lineTopR = Offset(poleR.x, poleR.y - 56f)
-    drawLine(ChalkCream.copy(alpha = 0.7f), lineTopL, lineTopR, strokeWidth = 2f)
-    val clothColors = listOf(Color(0xFFF26419), Color(0xFF2B7CD3), Color(0xFFF6B73C), Color(0xFFF5EFE6))
-    clothColors.forEachIndexed { idx, col ->
-        val t = (idx + 0.6f) / 4.4f
-        val ax = lineTopL.x + (lineTopR.x - lineTopL.x) * t
-        val ay = lineTopL.y + (lineTopR.y - lineTopL.y) * t + sin(t * PI).toFloat() * 6f
-        val sway = sin(elapsed * 2.2f + idx * 1.1f) * 3.5f
+    val lineL = Offset(poleL.x, poleL.y - 66f)
+    val lineR = Offset(poleR.x, poleR.y - 62f)
+    drawLine(ChalkCream.copy(alpha = 0.72f), lineL, lineR, strokeWidth = 1.8f)
+
+    val laundry = listOf(
+        Color(0xFFF26419) to true,
+        Color(0xFF2B7CD3) to false,
+        Color(0xFFF6B73C) to false,
+        Color(0xFFF5EFE6) to true,
+    )
+    laundry.forEachIndexed { idx, (col, isTowel) ->
+        val t = (idx + 0.55f) / 4.2f
+        val ax = lineL.x + (lineR.x - lineL.x) * t
+        val ay = lineL.y + (lineR.y - lineL.y) * t + sin(t * PI).toFloat() * 7f
+        val sway = sin(elapsed * 2.1f + idx * 1.15f) * 3.8f
+        val h = if (isTowel) 26f else 22f
         val cloth = Path().apply {
-            moveTo(ax - 8f, ay)
-            lineTo(ax + 8f, ay)
-            lineTo(ax + 10f + sway, ay + 24f)
-            lineTo(ax - 7f + sway, ay + 24f)
+            moveTo(ax - 9f, ay)
+            lineTo(ax + 9f, ay)
+            lineTo(ax + 10.5f + sway, ay + h)
+            lineTo(ax - 7.5f + sway, ay + h)
             close()
         }
         drawPath(cloth, color = col)
+        drawPath(cloth, color = Color(0xFF1F120A).copy(alpha = 0.2f), style = Stroke(width = 1f))
+        // Clothespins
+        drawCircle(Color(0xFF5A3B23), radius = 1.8f, center = Offset(ax - 5.5f, ay))
+        drawCircle(Color(0xFF5A3B23), radius = 1.8f, center = Offset(ax + 5.5f, ay))
     }
 
-    // Back row of old car tyres framing the yard
-    val backTyreXs = listOf(-0.84f, -0.56f, -0.28f, 0.0f, 0.28f, 0.56f, 0.84f)
-    backTyreXs.forEach { tx ->
-        drawTyre3D(proj.project(tx, -0.92f), proj.scaleAt(-0.92f) * 1.05f, halfBuried = true)
+    // Old black car tyres along the back & sides of the yard
+    listOf(-0.84f, -0.56f, -0.28f, 0.0f, 0.28f, 0.56f).forEach { tx ->
+        drawTyre3D(proj.project(tx, -0.90f), proj.scaleAt(-0.90f) * 1.05f, halfBuried = true)
+    }
+    listOf(-0.58f, -0.24f, 0.14f, 0.52f).forEach { ty ->
+        drawTyre3D(proj.project(-0.93f, ty), proj.scaleAt(ty) * 0.96f, halfBuried = false)
+        drawTyre3D(proj.project(0.93f, ty), proj.scaleAt(ty) * 0.96f, halfBuried = false)
     }
 
-    // Left and right side tyres
-    val sideTyreYs = listOf(-0.62f, -0.32f, 0.0f, 0.32f, 0.62f)
-    sideTyreYs.forEach { ty ->
-        drawTyre3D(proj.project(-0.92f, ty), proj.scaleAt(ty), halfBuried = false)
-        drawTyre3D(proj.project(0.92f, ty), proj.scaleAt(ty), halfBuried = false)
-    }
-
-    // Potted aloe accents near brick wall
-    drawAloePlant(proj.project(-0.90f, -0.80f), proj.scaleAt(-0.80f))
-    drawAloePlant(proj.project(0.88f, -0.78f), proj.scaleAt(-0.78f))
+    // Yard life props: White moulded plastic chair & ribbed blue bucket near the wall!
+    drawPlasticChair(proj.project(-0.74f, -0.78f), proj.scaleAt(-0.78f))
+    drawYardBucket(proj.project(0.76f, -0.76f), proj.scaleAt(-0.76f))
+    drawAloePlant(proj.project(-0.92f, -0.76f), proj.scaleAt(-0.76f))
 }
 
-private fun DrawScope.drawHouseForegroundTyres(proj: IsoProjector) {
-    val fgTyreXs = listOf(-0.78f, -0.48f, -0.18f, 0.18f, 0.48f, 0.78f)
-    fgTyreXs.forEach { tx ->
-        drawTyre3D(proj.project(tx, 0.94f), proj.scaleAt(0.94f) * 1.08f, halfBuried = true)
+private fun DrawScope.drawHouseForegroundProps(proj: IsoProjector) {
+    // Bottom edge old tyres framing the dirt yard
+    listOf(-0.82f, -0.52f, -0.22f, 0.22f, 0.52f, 0.82f).forEach { tx ->
+        drawTyre3D(proj.project(tx, 0.95f), proj.scaleAt(0.95f) * 1.05f, halfBuried = true)
     }
 }
 
 private fun DrawScope.drawNeighbourhoodEnvironment(proj: IsoProjector, elapsed: Float) {
-    // Circular packed dirt court inside the tyre ring
     val center = proj.project(0f, 0f)
+
+    // Darker worn area inside the circular tyre court
     drawOval(
-        color = DirtOchreLight.copy(alpha = 0.55f),
-        topLeft = Offset(center.x - proj.pitchHalfW * 0.94f, center.y - proj.pitchHalfH * 0.92f),
-        size = Size(proj.pitchHalfW * 1.88f, proj.pitchHalfH * 1.84f),
+        color = Color(0xFF4F2A13).copy(alpha = 0.20f),
+        topLeft = Offset(center.x - proj.pitchHalfW * 0.88f, center.y - proj.pitchHalfH * 0.84f),
+        size = Size(proj.pitchHalfW * 1.76f, proj.pitchHalfH * 1.68f),
     )
 
-    // Chalked circle markings inside the tyre arena
-    drawOval(
-        color = ChalkCream.copy(alpha = 0.48f),
-        topLeft = Offset(center.x - proj.pitchHalfW * 0.78f, center.y - proj.pitchHalfH * 0.76f),
-        size = Size(proj.pitchHalfW * 1.56f, proj.pitchHalfH * 1.52f),
-        style = Stroke(width = 4.5f),
-    )
-    drawOval(
-        color = ChalkCream.copy(alpha = 0.32f),
-        topLeft = Offset(center.x - 46f, center.y - 26f),
-        size = Size(92f, 52f),
-        style = Stroke(width = 3f),
-    )
+    // Slightly uneven faded chalk ring
+    drawChalkOval(center, proj.pitchHalfW * 0.78f, proj.pitchHalfH * 0.75f, seed = 41)
+    drawChalkOval(center, 46f * proj.scaleAt(0f), 26f * proj.scaleAt(0f), seed = 88)
 
-    // Colourful low township houses framing the upper street circle
-    val topBase = proj.project(0f, -0.96f).y - 22f
-    drawTownshipHouse(
-        centerX = proj.centerX - proj.pitchHalfW * 0.72f,
-        baseY = topBase,
-        houseW = proj.pitchHalfW * 0.72f,
-        houseH = 82f,
-        wallColor = Color(0xFF4F8A8B),
-        roofColor = Color(0xFF8C4E32),
-    )
-    drawTownshipHouse(
-        centerX = proj.centerX - proj.pitchHalfW * 0.04f,
-        baseY = topBase - 14f,
-        houseW = proj.pitchHalfW * 0.76f,
-        houseH = 92f,
-        wallColor = Color(0xFFE5A44E),
-        roofColor = Color(0xFF6A4A3A),
-    )
-    drawTownshipHouse(
-        centerX = proj.centerX + proj.pitchHalfW * 0.68f,
-        baseY = topBase - 4f,
-        houseW = proj.pitchHalfW * 0.70f,
-        houseH = 78f,
-        wallColor = Color(0xFFC95C3A),
-        roofColor = Color(0xFF5A524B),
-    )
+    // Brick township houses + zinc roofs around the upper street edge
+    val topBase = proj.project(0f, -0.95f).y - 20f
+    drawBrickHouseCompact(proj.centerX - proj.pitchHalfW * 0.72f, topBase, proj.pitchHalfW * 0.72f, 80f, Color(0xFF4F8A8B))
+    drawBrickHouseCompact(proj.centerX - proj.pitchHalfW * 0.02f, topBase - 14f, proj.pitchHalfW * 0.78f, 92f, Color(0xFFE09F4D))
+    drawBrickHouseCompact(proj.centerX + proj.pitchHalfW * 0.68f, topBase - 4f, proj.pitchHalfW * 0.72f, 78f, Color(0xFFC45B38))
 
-    // Shade acacia trees casting dappled shadows on the street
-    drawAcaciaTree(
-        base = Offset(proj.centerX - proj.pitchHalfW * 0.92f, topBase + 56f),
-        scale = proj.scaleAt(-0.7f),
-        sway = sin(elapsed * 1.4f) * 2.5f,
-    )
-    drawAcaciaTree(
-        base = Offset(proj.centerX + proj.pitchHalfW * 0.94f, topBase + 66f),
-        scale = proj.scaleAt(-0.7f) * 0.95f,
-        sway = cos(elapsed * 1.2f) * 2.5f,
-    )
+    // Shade acacia trees & sideline props (chair + bucket)
+    drawAcaciaTree(Offset(proj.centerX - proj.pitchHalfW * 0.92f, topBase + 54f), proj.scaleAt(-0.7f), sin(elapsed * 1.4f) * 2.4f)
+    drawAcaciaTree(Offset(proj.centerX + proj.pitchHalfW * 0.94f, topBase + 62f), proj.scaleAt(-0.7f) * 0.95f, cos(elapsed * 1.2f) * 2.4f)
+    drawPlasticChair(proj.project(-0.88f, -0.60f), proj.scaleAt(-0.6f) * 0.9f)
+    drawYardBucket(proj.project(0.88f, -0.58f), proj.scaleAt(-0.58f) * 0.9f)
 
-    // Back half of the circle pitch made of tyres (angles PI .. 2*PI)
+    // Back half of the circle pitch made of tyres
     val count = 28
     for (i in 0 until count) {
         val angle = (i.toFloat() / count) * (2f * PI.toFloat())
@@ -433,160 +642,311 @@ private fun DrawScope.drawNeighbourhoodForegroundTyres(proj: IsoProjector) {
     }
 }
 
-private fun DrawScope.drawBrickWall(
-    startX: Float,
-    endX: Float,
-    baseY: Float,
-    wallHeight: Float,
-) {
-    // Wall shadow strip at base
-    drawRect(
-        color = Color(0xFF2B1208).copy(alpha = 0.42f),
-        topLeft = Offset(startX, baseY - 2f),
-        size = Size(endX - startX, 16f),
+private fun DrawScope.drawChalkLine(start: Offset, end: Offset, seed: Int) {
+    val rng = Random(seed)
+    val steps = 22
+    val dx = end.x - start.x
+    val dy = end.y - start.y
+    val len = kotlin.math.hypot(dx, dy).coerceAtLeast(1f)
+    val nx = -dy / len
+    val ny = dx / len
+
+    // Soft dusty chalk halo underneath
+    drawLine(
+        color = ChalkCream.copy(alpha = 0.14f),
+        start = start,
+        end = end,
+        strokeWidth = 9.5f,
+        cap = StrokeCap.Round,
     )
 
-    // Main brick body
+    // Broken, uneven hand-poured white chalk segments
+    for (i in 0 until steps) {
+        val t0 = i.toFloat() / steps
+        val t1 = (i + 0.92f) / steps
+        val jitter0 = (rng.nextFloat() - 0.5f) * 3.8f
+        val jitter1 = (rng.nextFloat() - 0.5f) * 3.8f
+        val p0 = Offset(start.x + dx * t0 + nx * jitter0, start.y + dy * t0 + ny * jitter0)
+        val p1 = Offset(start.x + dx * t1 + nx * jitter1, start.y + dy * t1 + ny * jitter1)
+        val alpha = 0.30f + rng.nextFloat() * 0.34f
+        val width = 3.2f + rng.nextFloat() * 2.8f
+        if (rng.nextFloat() > 0.08f) {
+            drawLine(
+                color = ChalkCream.copy(alpha = alpha),
+                start = p0,
+                end = p1,
+                strokeWidth = width,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawChalkOval(center: Offset, rx: Float, ry: Float, seed: Int) {
+    val rng = Random(seed)
+    val segs = 36
+    for (i in 0 until segs) {
+        val a0 = (i.toFloat() / segs) * (2f * PI.toFloat())
+        val a1 = ((i + 0.88f) / segs) * (2f * PI.toFloat())
+        val j0 = 1f + (rng.nextFloat() - 0.5f) * 0.05f
+        val j1 = 1f + (rng.nextFloat() - 0.5f) * 0.05f
+        val p0 = Offset(center.x + cos(a0) * rx * j0, center.y + sin(a0) * ry * j0)
+        val p1 = Offset(center.x + cos(a1) * rx * j1, center.y + sin(a1) * ry * j1)
+        val alpha = 0.25f + rng.nextFloat() * 0.32f
+        drawLine(
+            color = ChalkCream.copy(alpha = alpha),
+            start = p0,
+            end = p1,
+            strokeWidth = 3.0f + rng.nextFloat() * 2.4f,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+private fun DrawScope.drawBrickHouseWallWithZincRoof(width: Float, baseY: Float) {
+    val wallH = 128f
+    val wallTop = baseY - wallH
+
+    // Brick wall body with warm vertical sunlight shading
     drawRect(
         brush = Brush.verticalGradient(
-            listOf(Color(0xFFB55132), BrickRed, BrickShadow),
-            startY = baseY - wallHeight,
+            listOf(Color(0xFFBC5A3A), BrickRed, Color(0xFF81311C), BrickShadow),
+            startY = wallTop,
             endY = baseY,
         ),
-        topLeft = Offset(startX, baseY - wallHeight),
-        size = Size(endX - startX, wallHeight),
+        topLeft = Offset(0f, wallTop),
+        size = Size(width, wallH),
     )
 
-    // Staggered brick courses
-    val rows = 5
-    val rowH = wallHeight / rows
-    val brickW = 34f
+    // Textured staggered brick courses with per-brick shade variation
+    val rng = Random(303)
+    val rows = 9
+    val rowH = wallH / rows
+    val brickW = 36f
     for (r in 0 until rows) {
-        val y = baseY - wallHeight + r * rowH
-        drawLine(
-            color = BrickShadow.copy(alpha = 0.55f),
-            start = Offset(startX, y),
-            end = Offset(endX, y),
-            strokeWidth = 2f,
-        )
-        val offsetX = if (r % 2 == 0) 0f else brickW / 2f
-        var x = startX + offsetX
-        while (x < endX) {
-            drawLine(
-                color = BrickShadow.copy(alpha = 0.45f),
-                start = Offset(x, y),
-                end = Offset(x, y + rowH),
-                strokeWidth = 1.8f,
+        val y = wallTop + r * rowH
+        val xOff = if (r % 2 == 0) 0f else -brickW * 0.5f
+        var x = xOff
+        while (x < width) {
+            val shade = rng.nextFloat()
+            val brickColor = when {
+                shade < 0.25f -> Color(0xFF933923).copy(alpha = 0.55f)
+                shade > 0.78f -> Color(0xFFC96844).copy(alpha = 0.45f)
+                else -> BrickRed.copy(alpha = 0.22f)
+            }
+            drawRect(
+                color = brickColor,
+                topLeft = Offset(x + 1.5f, y + 1.5f),
+                size = Size(brickW - 3f, rowH - 3f),
+            )
+            // Mortar grooves
+            drawRect(
+                color = Color(0xFF532316).copy(alpha = 0.48f),
+                topLeft = Offset(x, y),
+                size = Size(brickW, rowH),
+                style = Stroke(width = 1.6f),
             )
             x += brickW
         }
     }
 
-    // Concrete coping cap catching warm sunlight
+    // House recessed wooden door & window right in the brick wall
+    val doorW = 62f
+    val doorH = 88f
+    val doorX = width * 0.22f
+    drawRect(Color(0xFF341C11), Offset(doorX - 4f, baseY - doorH - 4f), Size(doorW + 8f, doorH + 4f))
     drawRect(
-        color = Color(0xFFE3C9AD),
-        topLeft = Offset(startX - 4f, baseY - wallHeight - 9f),
-        size = Size(endX - startX + 8f, 10f),
+        brush = Brush.verticalGradient(listOf(Color(0xFF6B4127), Color(0xFF472816))),
+        topLeft = Offset(doorX, baseY - doorH),
+        size = Size(doorW, doorH),
     )
+    // Door panels & handle
+    drawRect(Color(0xFF381F11), Offset(doorX + 8f, baseY - doorH + 10f), Size(doorW - 16f, 28f), style = Stroke(width = 2f))
+    drawRect(Color(0xFF381F11), Offset(doorX + 8f, baseY - 36f), Size(doorW - 16f, 26f), style = Stroke(width = 2f))
+    drawCircle(SunGold, radius = 3.2f, center = Offset(doorX + doorW - 12f, baseY - 40f))
+
+    // Recessed township window with steel burglar bars & warm reflection
+    val winW = 70f
+    val winH = 52f
+    val winX = width * 0.56f
+    val winY = baseY - 92f
+    drawRect(Color(0xFFCCB296), Offset(winX - 5f, winY + winH), Size(winW + 10f, 8f)) // concrete sill
+    drawRect(Color(0xFF281912), Offset(winX, winY), Size(winW, winH))
     drawRect(
-        color = Color(0xFF8C6E58),
-        topLeft = Offset(startX - 4f, baseY - wallHeight + 1f),
-        size = Size(endX - startX + 8f, 4f),
+        brush = Brush.linearGradient(
+            listOf(Color(0xFFFFD88A).copy(alpha = 0.26f), Color(0xFF2D211C)),
+            start = Offset(winX, winY),
+            end = Offset(winX + winW, winY + winH),
+        ),
+        topLeft = Offset(winX + 4f, winY + 4f),
+        size = Size(winW - 8f, winH - 8f),
     )
+    // Window bars & muntins
+    drawLine(Color(0xFF1E140F), Offset(winX + winW * 0.5f, winY), Offset(winX + winW * 0.5f, winY + winH), 3f)
+    drawLine(Color(0xFF1E140F), Offset(winX, winY + winH * 0.5f), Offset(winX + winW, winY + winH * 0.5f), 3f)
+
+    // Concrete base plinth / damp line near dirt
+    drawRect(Color(0xFF5D3A26).copy(alpha = 0.55f), Offset(0f, baseY - 12f), Size(width, 12f))
+
+    // Overhanging galvanized zinc corrugated roof edge casting crisp shadow on brick
+    val roofH = 54f
+    val roofBottom = wallTop + 14f
+    val roofTop = roofBottom - roofH
+    drawRect(Color(0xFF240F06).copy(alpha = 0.48f), Offset(0f, roofBottom), Size(width, 12f))
+    drawRect(
+        brush = Brush.verticalGradient(
+            listOf(Color(0xFFC2BDB5), Color(0xFF9C968E), Color(0xFF6E6861)),
+            startY = roofTop,
+            endY = roofBottom,
+        ),
+        topLeft = Offset(0f, roofTop),
+        size = Size(width, roofH),
+    )
+    // Corrugated zinc metal ribs with alternating sunlit sheen & rust patina
+    var rx = 0f
+    while (rx < width) {
+        drawRect(
+            color = Color(0xFFFFFFFF).copy(alpha = 0.22f),
+            topLeft = Offset(rx, roofTop),
+            size = Size(5f, roofH),
+        )
+        drawRect(
+            color = Color(0xFF2C2622).copy(alpha = 0.26f),
+            topLeft = Offset(rx + 6f, roofTop),
+            size = Size(5f, roofH),
+        )
+        if ((rx.toInt() / 14) % 5 == 0) {
+            drawRect(
+                color = RoofRust.copy(alpha = 0.28f),
+                topLeft = Offset(rx + 1f, roofTop + 18f),
+                size = Size(9f, roofH - 18f),
+            )
+        }
+        rx += 14f
+    }
+    // Crisp zinc drip edge highlight
+    drawLine(Color(0xFFECE6DA).copy(alpha = 0.65f), Offset(0f, roofBottom - 1f), Offset(width, roofBottom - 1f), 2.5f)
 }
 
-private fun DrawScope.drawTownshipHouse(
+private fun DrawScope.drawBrickHouseCompact(
     centerX: Float,
     baseY: Float,
     houseW: Float,
     houseH: Float,
-    wallColor: Color = Color(0xFFE4A262),
-    roofColor: Color = RoofRust,
+    wallColor: Color,
 ) {
     val left = centerX - houseW * 0.5f
     val top = baseY - houseH
-
-    // Front sunlit facade
     drawRect(
-        brush = Brush.horizontalGradient(
-            listOf(wallColor, wallColor.copy(alpha = 0.85f), Color(0xFF8C4E2A)),
-            startX = left,
-            endX = left + houseW,
-        ),
+        brush = Brush.horizontalGradient(listOf(wallColor, wallColor.copy(alpha = 0.85f), Color(0xFF61361F))),
         topLeft = Offset(left, top),
         size = Size(houseW, houseH),
     )
-
-    // Door & recessed windows
-    val doorW = houseW * 0.16f
-    val doorH = houseH * 0.58f
-    drawRect(
-        color = Color(0xFF422719),
-        topLeft = Offset(centerX - doorW * 0.5f, baseY - doorH),
-        size = Size(doorW, doorH),
-    )
-    drawRect(
-        color = Color(0xFF693B22),
-        topLeft = Offset(centerX - doorW * 0.42f, baseY - doorH + 5f),
-        size = Size(doorW * 0.84f, doorH - 6f),
-    )
-
-    val winSize = houseH * 0.30f
-    listOf(left + houseW * 0.14f, left + houseW * 0.68f).forEach { wx ->
-        drawRect(
-            color = Color(0xFF332018),
-            topLeft = Offset(wx, top + houseH * 0.28f),
-            size = Size(winSize, winSize * 0.85f),
-        )
-        drawRect(
-            color = Color(0xFFF6D08A).copy(alpha = 0.35f),
-            topLeft = Offset(wx + 3f, top + houseH * 0.28f + 3f),
-            size = Size(winSize * 0.42f, winSize * 0.72f),
-        )
-    }
-
-    // Corrugated tin sloped roof overhanging the wall
+    val doorW = houseW * 0.17f
+    val doorH = houseH * 0.56f
+    drawRect(Color(0xFF3E2416), Offset(centerX - doorW * 0.5f, baseY - doorH), Size(doorW, doorH))
+    val winS = houseH * 0.28f
+    drawRect(Color(0xFF2D1C14), Offset(left + houseW * 0.15f, top + houseH * 0.3f), Size(winS, winS * 0.85f))
+    drawRect(Color(0xFF2D1C14), Offset(left + houseW * 0.68f, top + houseH * 0.3f), Size(winS, winS * 0.85f))
+    // Zinc roof edge
     val roofPath = Path().apply {
-        moveTo(left - 16f, top + 6f)
-        lineTo(left + 8f, top - 34f)
-        lineTo(left + houseW - 8f, top - 34f)
-        lineTo(left + houseW + 16f, top + 6f)
+        moveTo(left - 12f, top + 6f)
+        lineTo(left + 8f, top - 28f)
+        lineTo(left + houseW - 8f, top - 28f)
+        lineTo(left + houseW + 12f, top + 6f)
         close()
     }
-    drawPath(
-        roofPath,
-        brush = Brush.verticalGradient(
-            listOf(Color(0xFFA7795B), roofColor, Color(0xFF452E22)),
-            startY = top - 34f,
-            endY = top + 6f,
-        ),
-    )
-    // Corrugated ridges
-    var rx = left - 6f
-    while (rx < left + houseW + 6f) {
-        drawLine(
-            color = ChalkCream.copy(alpha = 0.16f),
-            start = Offset(rx, top + 4f),
-            end = Offset(rx + 6f, top - 32f),
-            strokeWidth = 2f,
-        )
-        rx += 14f
+    drawPath(roofPath, brush = Brush.verticalGradient(listOf(Color(0xFFB5ADA4), Color(0xFF7D746B), Color(0xFF473E36))))
+    var rx = left
+    while (rx < left + houseW) {
+        drawLine(ChalkCream.copy(alpha = 0.18f), Offset(rx, top + 5f), Offset(rx + 5f, top - 26f), 2f)
+        rx += 12f
     }
 }
 
-private fun DrawScope.drawTyre3D(pos: Offset, scale: Float, halfBuried: Boolean) {
-    val w = 34f * scale
-    val h = (if (halfBuried) 20f else 17f) * scale
-
-    // Long afternoon cast shadow
+private fun DrawScope.drawPlasticChair(pos: Offset, scale: Float) {
+    // Soft afternoon cast shadow
     drawOval(
-        color = Color(0xFF210F07).copy(alpha = 0.42f),
-        topLeft = Offset(pos.x - w * 0.42f + 10f * scale, pos.y - h * 0.18f + 6f * scale),
-        size = Size(w * 1.15f, h * 0.8f),
+        color = Color(0xFF210E06).copy(alpha = 0.38f),
+        topLeft = Offset(pos.x - 10f * scale, pos.y - 3f * scale),
+        size = Size(38f * scale, 16f * scale),
+    )
+    val whitePlastic = Color(0xFFECE6DA)
+    val plasticShade = Color(0xFFB9AFA0)
+    // Back legs
+    drawLine(plasticShade, Offset(pos.x - 8f * scale, pos.y - 12f * scale), Offset(pos.x - 10f * scale, pos.y + 4f * scale), 3.2f * scale, StrokeCap.Round)
+    drawLine(plasticShade, Offset(pos.x + 8f * scale, pos.y - 12f * scale), Offset(pos.x + 10f * scale, pos.y + 4f * scale), 3.2f * scale, StrokeCap.Round)
+    // Curved backrest
+    drawRoundRect(
+        brush = Brush.verticalGradient(listOf(whitePlastic, plasticShade)),
+        topLeft = Offset(pos.x - 12f * scale, pos.y - 34f * scale),
+        size = Size(24f * scale, 21f * scale),
+        cornerRadius = CornerRadius(6f * scale),
+    )
+    // Moulded backrest vent slits
+    listOf(-5f, 0f, 5f).forEach { dx ->
+        drawLine(Color(0xFF7B6F5F).copy(alpha = 0.65f), Offset(pos.x + dx * scale, pos.y - 29f * scale), Offset(pos.x + dx * scale, pos.y - 19f * scale), 1.6f * scale)
+    }
+    // Seat pan
+    drawOval(
+        color = whitePlastic,
+        topLeft = Offset(pos.x - 14f * scale, pos.y - 16f * scale),
+        size = Size(28f * scale, 10f * scale),
+    )
+    // Armrests
+    drawLine(whitePlastic, Offset(pos.x - 12f * scale, pos.y - 21f * scale), Offset(pos.x - 14f * scale, pos.y - 13f * scale), 3.2f * scale, StrokeCap.Round)
+    drawLine(whitePlastic, Offset(pos.x + 12f * scale, pos.y - 21f * scale), Offset(pos.x + 14f * scale, pos.y - 13f * scale), 3.2f * scale, StrokeCap.Round)
+    // Front legs
+    drawLine(whitePlastic, Offset(pos.x - 11f * scale, pos.y - 11f * scale), Offset(pos.x - 12f * scale, pos.y + 7f * scale), 3.4f * scale, StrokeCap.Round)
+    drawLine(whitePlastic, Offset(pos.x + 11f * scale, pos.y - 11f * scale), Offset(pos.x + 12f * scale, pos.y + 7f * scale), 3.4f * scale, StrokeCap.Round)
+}
+
+private fun DrawScope.drawYardBucket(pos: Offset, scale: Float) {
+    // Cast shadow
+    drawOval(
+        color = Color(0xFF210E06).copy(alpha = 0.38f),
+        topLeft = Offset(pos.x - 8f * scale, pos.y - 2f * scale),
+        size = Size(30f * scale, 12f * scale),
+    )
+    // Tapered blue ribbed plastic bucket
+    val body = Path().apply {
+        moveTo(pos.x - 11f * scale, pos.y - 21f * scale)
+        lineTo(pos.x + 11f * scale, pos.y - 21f * scale)
+        lineTo(pos.x + 8.5f * scale, pos.y + 2f * scale)
+        lineTo(pos.x - 8.5f * scale, pos.y + 2f * scale)
+        close()
+    }
+    drawPath(
+        body,
+        brush = Brush.horizontalGradient(listOf(Color(0xFF3E92D6), Color(0xFF1D62A1), Color(0xFF123F6B))),
+    )
+    // Rim & water sheen inside
+    drawOval(Color(0xFF69B3EC), Offset(pos.x - 11.5f * scale, pos.y - 24.5f * scale), Size(23f * scale, 7f * scale))
+    drawOval(Color(0xFF244F75), Offset(pos.x - 9f * scale, pos.y - 23f * scale), Size(18f * scale, 4.5f * scale))
+    // Wire handle
+    drawArc(
+        color = Color(0xFFD8D6D0),
+        startAngle = 190f,
+        sweepAngle = 160f,
+        useCenter = false,
+        topLeft = Offset(pos.x - 11f * scale, pos.y - 31f * scale),
+        size = Size(22f * scale, 14f * scale),
+        style = Stroke(width = 1.6f * scale),
+    )
+}
+
+private fun DrawScope.drawTyre3D(pos: Offset, scale: Float, halfBuried: Boolean) {
+    val w = 36f * scale
+    val h = (if (halfBuried) 21f else 18f) * scale
+
+    // Soft elongated afternoon shadow
+    drawOval(
+        color = Color(0xFF1F0C05).copy(alpha = 0.40f),
+        topLeft = Offset(pos.x - w * 0.42f + 11f * scale, pos.y - h * 0.16f + 6f * scale),
+        size = Size(w * 1.2f, h * 0.85f),
     )
 
     if (halfBuried) {
-        // Curved upright tyre arch like real African township pitches
         drawArc(
             color = TyreCharcoal,
             startAngle = 180f,
@@ -598,15 +958,24 @@ private fun DrawScope.drawTyre3D(pos: Offset, scale: Float, halfBuried: Boolean)
         drawArc(
             color = TyreHighlight,
             startAngle = 195f,
-            sweepAngle = 130f,
+            sweepAngle = 128f,
             useCenter = false,
             topLeft = Offset(pos.x - w * 0.46f, pos.y - h * 0.78f),
             size = Size(w * 0.92f, h * 1.56f),
-            style = Stroke(width = 4f * scale),
+            style = Stroke(width = 4.2f * scale),
         )
-        // Hollow dark rim arch
+        // Dust coating at base of tyre
         drawArc(
-            color = Color(0xFF141110),
+            color = Color(0xFF8B5832).copy(alpha = 0.42f),
+            startAngle = 180f,
+            sweepAngle = 22f,
+            useCenter = false,
+            topLeft = Offset(pos.x - w * 0.48f, pos.y - h * 0.82f),
+            size = Size(w * 0.96f, h * 1.62f),
+            style = Stroke(width = 3.5f * scale),
+        )
+        drawArc(
+            color = Color(0xFF120E0D),
             startAngle = 180f,
             sweepAngle = 180f,
             useCenter = true,
@@ -614,48 +983,25 @@ private fun DrawScope.drawTyre3D(pos: Offset, scale: Float, halfBuried: Boolean)
             size = Size(w * 0.5f, h * 0.76f),
         )
     } else {
-        // Flat-laid tyre stack silhouette
-        drawOval(
-            color = TyreCharcoal,
-            topLeft = Offset(pos.x - w * 0.5f, pos.y - h * 0.35f),
-            size = Size(w, h * 0.9f),
-        )
-        drawOval(
-            color = TyreHighlight,
-            topLeft = Offset(pos.x - w * 0.5f, pos.y - h * 0.55f),
-            size = Size(w, h * 0.8f),
-        )
-        drawOval(
-            color = TyreCharcoal,
-            topLeft = Offset(pos.x - w * 0.42f, pos.y - h * 0.48f),
-            size = Size(w * 0.84f, h * 0.66f),
-        )
-        drawOval(
-            color = Color(0xFF120F0E),
-            topLeft = Offset(pos.x - w * 0.22f, pos.y - h * 0.34f),
-            size = Size(w * 0.44f, h * 0.36f),
-        )
+        drawOval(TyreCharcoal, Offset(pos.x - w * 0.5f, pos.y - h * 0.35f), Size(w, h * 0.9f))
+        drawOval(TyreHighlight, Offset(pos.x - w * 0.5f, pos.y - h * 0.55f), Size(w, h * 0.8f))
+        drawOval(TyreCharcoal, Offset(pos.x - w * 0.42f, pos.y - h * 0.48f), Size(w * 0.84f, h * 0.66f))
+        drawOval(Color(0xFF120F0E), Offset(pos.x - w * 0.22f, pos.y - h * 0.34f), Size(w * 0.44f, h * 0.36f))
     }
 }
 
 private fun DrawScope.drawAloePlant(pos: Offset, scale: Float) {
-    // Terracotta pot
-    drawOval(
-        color = Color(0xFF281208).copy(alpha = 0.35f),
-        topLeft = Offset(pos.x - 10f * scale, pos.y + 4f * scale),
-        size = Size(28f * scale, 10f * scale),
-    )
+    drawOval(Color(0xFF281208).copy(alpha = 0.35f), Offset(pos.x - 10f * scale, pos.y + 4f * scale), Size(28f * scale, 10f * scale))
     drawRoundRect(
         color = Color(0xFFA84A28),
         topLeft = Offset(pos.x - 11f * scale, pos.y - 10f * scale),
         size = Size(22f * scale, 18f * scale),
         cornerRadius = CornerRadius(4f * scale),
     )
-    // Spiky aloe leaves
     listOf(-0.6f, -0.25f, 0.1f, 0.45f, 0.75f).forEach { tilt ->
         val leaf = Path().apply {
             moveTo(pos.x, pos.y - 9f * scale)
-            lineTo(pos.x + tilt * 22f * scale, pos.y - 30f * scale + kotlin.math.abs(tilt) * 8f * scale)
+            lineTo(pos.x + tilt * 22f * scale, pos.y - 30f * scale + abs(tilt) * 8f * scale)
             lineTo(pos.x + tilt * 7f * scale + 3f * scale, pos.y - 8f * scale)
             close()
         }
@@ -664,234 +1010,441 @@ private fun DrawScope.drawAloePlant(pos: Offset, scale: Float) {
 }
 
 private fun DrawScope.drawAcaciaTree(base: Offset, scale: Float, sway: Float) {
-    // Shadow canopy on ground
-    drawOval(
-        color = Color(0xFF281208).copy(alpha = 0.24f),
-        topLeft = Offset(base.x - 10f * scale, base.y + 6f * scale),
-        size = Size(92f * scale, 28f * scale),
-    )
-    // Trunk
-    drawLine(
-        color = Color(0xFF4D3121),
-        start = base,
-        end = Offset(base.x + sway * 0.4f, base.y - 72f * scale),
-        strokeWidth = 10f * scale,
-        cap = StrokeCap.Round,
-    )
-    // Flat-topped sunlit acacia canopy
-    val canopyCenter = Offset(base.x + sway, base.y - 78f * scale)
-    drawOval(
-        color = Color(0xFF4F6128),
-        topLeft = Offset(canopyCenter.x - 56f * scale, canopyCenter.y - 18f * scale),
-        size = Size(112f * scale, 34f * scale),
-    )
-    drawOval(
-        color = Color(0xFF7B8E38),
-        topLeft = Offset(canopyCenter.x - 44f * scale, canopyCenter.y - 26f * scale),
-        size = Size(84f * scale, 26f * scale),
-    )
+    drawOval(Color(0xFF281208).copy(alpha = 0.26f), Offset(base.x - 10f * scale, base.y + 6f * scale), Size(92f * scale, 28f * scale))
+    drawLine(Color(0xFF4D3121), base, Offset(base.x + sway * 0.4f, base.y - 72f * scale), 10f * scale, StrokeCap.Round)
+    val c = Offset(base.x + sway, base.y - 78f * scale)
+    drawOval(Color(0xFF4F6128), Offset(c.x - 56f * scale, c.y - 18f * scale), Size(112f * scale, 34f * scale))
+    drawOval(Color(0xFF7B8E38), Offset(c.x - 44f * scale, c.y - 26f * scale), Size(84f * scale, 26f * scale))
 }
 
-private fun DrawScope.drawPlayer3D(
+/**
+ * Dream League Soccer–style proportional 3D-shaded human street player.
+ * Each player wears distinct street clothes, unique hair style, skin tone, and boot color.
+ */
+private fun DrawScope.drawStreetPlayerDLS(
     proj: IsoProjector,
     p: PlayerEntity,
-    equippedKit: ShopItem,
     hasBall: Boolean,
     elapsed: Float,
 ) {
     val foot = proj.project(p.x, p.y)
-    val s = proj.scaleAt(p.y) * 1.06f
+    val s = proj.scaleAt(p.y) * 1.12f
+    val outfit = streetOutfitFor(p)
 
-    // 1. Long directional late-afternoon cast shadow
-    val shadowPath = Path().apply {
-        moveTo(foot.x - 12f * s, foot.y + 2f * s)
-        lineTo(foot.x + 12f * s, foot.y + 2f * s)
-        lineTo(foot.x + 42f * s, foot.y + 18f * s)
-        lineTo(foot.x + 16f * s, foot.y + 22f * s)
+    // 1. Soft multi-layered shadow moving smoothly under player + long afternoon cast shadow
+    val longShadow = Path().apply {
+        moveTo(foot.x - 11f * s, foot.y + 1f * s)
+        lineTo(foot.x + 11f * s, foot.y + 1f * s)
+        lineTo(foot.x + 56f * s, foot.y + 20f * s)
+        lineTo(foot.x + 28f * s, foot.y + 26f * s)
         close()
     }
-    drawPath(shadowPath, color = Color(0xFF281108).copy(alpha = 0.34f))
+    drawPath(
+        longShadow,
+        brush = Brush.linearGradient(
+            listOf(Color(0xFF1F0C05).copy(alpha = 0.34f), Color(0xFF1F0C05).copy(alpha = 0.0f)),
+            start = foot,
+            end = Offset(foot.x + 54f * s, foot.y + 24f * s),
+        ),
+    )
     drawOval(
-        color = Color(0xFF200D05).copy(alpha = 0.38f),
-        topLeft = Offset(foot.x - 16f * s, foot.y - 7f * s),
-        size = Size(32f * s, 14f * s),
+        brush = Brush.radialGradient(
+            listOf(Color(0xFF1A0A04).copy(alpha = 0.45f), Color.Transparent),
+            center = foot,
+            radius = 22f * s,
+        ),
+        topLeft = Offset(foot.x - 22f * s, foot.y - 10f * s),
+        size = Size(44f * s, 20f * s),
     )
 
-    // 2. Crisp white selection ring under YOU (requested!)
+    // 2. Crisp white selection ring under YOU (or subtle crimson marker ring if someone else is in the middle)
     if (p.isUser) {
-        val pulse = 1f + sin(elapsed * 5f) * 0.06f
-        val rw = 46f * s * pulse
+        val pulse = 1f + sin(elapsed * 4.5f) * 0.045f
+        val rw = 48f * s * pulse
         val rh = 24f * s * pulse
         drawOval(
-            color = if (p.isMarker) MarkerRedLight else ChalkCream,
+            color = if (p.isMarker) MarkerRedLight else Color.White,
             topLeft = Offset(foot.x - rw * 0.5f, foot.y - rh * 0.5f),
             size = Size(rw, rh),
-            style = Stroke(width = 4.2f * s),
+            style = Stroke(width = 3.6f * s),
         )
         drawOval(
-            color = (if (p.isMarker) MarkerRed else ChalkCream).copy(alpha = 0.22f),
+            color = (if (p.isMarker) MarkerRed else Color.White).copy(alpha = 0.16f),
             topLeft = Offset(foot.x - rw * 0.5f, foot.y - rh * 0.5f),
             size = Size(rw, rh),
+        )
+    } else if (p.isMarker) {
+        val rw = 38f * s
+        val rh = 19f * s
+        drawOval(
+            color = MarkerRedLight.copy(alpha = 0.72f),
+            topLeft = Offset(foot.x - rw * 0.5f, foot.y - rh * 0.5f),
+            size = Size(rw, rh),
+            style = Stroke(width = 2.4f * s),
         )
     } else if (hasBall) {
-        // Subtle sun-gold ring under ball carrier teammate
         drawOval(
-            color = SunGold.copy(alpha = 0.65f),
+            color = SunGold.copy(alpha = 0.58f),
             topLeft = Offset(foot.x - 20f * s, foot.y - 10f * s),
             size = Size(40f * s, 20f * s),
-            style = Stroke(width = 2.6f * s),
+            style = Stroke(width = 2.2f * s),
         )
     }
 
-    val jerseyColor = if (p.isMarker) MarkerRed else equippedKit.accentColor
-    val jerseyTrim = if (p.isMarker) Color(0xFFFFD1D1) else equippedKit.secondaryColor
-    val shortsColor = if (p.isMarker) Color(0xFF2B1818) else Color(0xFF14273E)
-    val skinColor = Color(p.skinColorHex)
+    // Animation kinematics (realistic athletic run cycle)
+    val speed = kotlin.math.hypot(p.vx, p.vy)
+    val moveAmp = (speed * 1.4f).coerceIn(0f, 1f)
+    val stride = sin(p.walkPhase) * 10.5f * s * moveAmp
+    val kickForward = sin(p.kickAnim * PI.toFloat()) * 13f * s
+    val bob = abs(cos(p.walkPhase)) * 3.0f * s * moveAmp
+    val leanX = p.facingX * 2.5f * s * moveAmp
 
-    val stride = sin(p.walkPhase) * 8.5f * s
-    val kickForward = sin(p.kickAnim * PI.toFloat()) * 11f * s
-    val bob = kotlin.math.abs(cos(p.walkPhase)) * 2.5f * s
+    val hipY = foot.y - 31f * s - bob
+    val shoulderY = foot.y - 54f * s - bob
+    val neckY = foot.y - 57f * s - bob
+    val headCenter = Offset(foot.x + leanX * 0.6f, foot.y - 66f * s - bob)
 
-    // 3. Animated legs with boots & socks
-    val leftFootY = foot.y - bob + stride * 0.55f
-    val rightFootY = foot.y - bob - stride * 0.55f - kickForward * 0.35f
-    val leftFootX = foot.x - 6f * s + stride * 0.28f
-    val rightFootX = foot.x + 6f * s - stride * 0.28f + p.facingX * kickForward * 0.55f
-
-    // Left leg
-    drawLine(skinColor, Offset(foot.x - 5.5f * s, foot.y - 22f * s - bob), Offset(leftFootX, leftFootY), 5.5f * s, StrokeCap.Round)
-    drawOval(Color(0xFF1B1614), Offset(leftFootX - 4.5f * s, leftFootY - 2.5f * s), Size(9f * s, 5.5f * s))
-    // Right leg
-    drawLine(skinColor, Offset(foot.x + 5.5f * s, foot.y - 22f * s - bob), Offset(rightFootX, rightFootY), 5.5f * s, StrokeCap.Round)
-    drawOval(Color(0xFF1B1614), Offset(rightFootX - 4.5f * s, rightFootY - 2.5f * s), Size(9f * s, 5.5f * s))
-
-    // 4. Shorts
-    drawRoundRect(
-        color = shortsColor,
-        topLeft = Offset(foot.x - 10.5f * s, foot.y - 29f * s - bob),
-        size = Size(21f * s, 11.5f * s),
-        cornerRadius = CornerRadius(4f * s),
+    // Left / Right leg joints (hip -> knee -> ankle -> boot)
+    val lHip = Offset(foot.x - 5.5f * s, hipY)
+    val rHip = Offset(foot.x + 5.5f * s, hipY)
+    val lFoot = Offset(foot.x - 6.2f * s + stride * 0.32f, foot.y - bob * 0.2f + stride * 0.45f)
+    val rFoot = Offset(
+        foot.x + 6.2f * s - stride * 0.32f + p.facingX * kickForward * 0.65f,
+        foot.y - bob * 0.2f - stride * 0.45f - kickForward * 0.45f,
     )
+    val lKnee = Offset((lHip.x + lFoot.x) * 0.5f - 1.0f * s, (lHip.y + lFoot.y) * 0.5f - abs(stride) * 0.14f)
+    val rKnee = Offset((rHip.x + rFoot.x) * 0.5f + 1.0f * s + p.facingX * kickForward * 0.25f, (rHip.y + rFoot.y) * 0.5f - abs(stride) * 0.14f - kickForward * 0.2f)
 
-    // 5. Swinging arms
-    val armSwing = stride * 0.7f
-    drawLine(
-        color = skinColor,
-        start = Offset(foot.x - 12f * s, foot.y - 44f * s - bob),
-        end = Offset(foot.x - 15f * s - armSwing * 0.3f, foot.y - 28f * s - bob + armSwing * 0.45f),
-        strokeWidth = 5f * s,
-        cap = StrokeCap.Round,
-    )
-    drawLine(
-        color = skinColor,
-        start = Offset(foot.x + 12f * s, foot.y - 44f * s - bob),
-        end = Offset(foot.x + 15f * s + armSwing * 0.3f, foot.y - 28f * s - bob - armSwing * 0.45f),
-        strokeWidth = 5f * s,
-        cap = StrokeCap.Round,
-    )
+    // 3. Legs (sculpted thigh, knee, calf, sock, and detailed colored boot/sneaker)
+    drawAthleticLeg(lHip, lKnee, lFoot, outfit, s, facingX = p.facingX)
+    drawAthleticLeg(rHip, rKnee, rFoot, outfit, s, facingX = p.facingX)
 
-    // 6. 3D-shaded torso jersey
-    drawRoundRect(
+    // 4. Tailored shorts (two distinct pant legs + waist band shadow)
+    val shortsPath = Path().apply {
+        moveTo(foot.x - 10.5f * s, hipY - 4f * s)
+        lineTo(foot.x + 10.5f * s, hipY - 4f * s)
+        lineTo(foot.x + 12f * s, hipY + 9.5f * s)
+        lineTo(foot.x + 1.2f * s, hipY + 9.5f * s)
+        lineTo(foot.x, hipY + 4.5f * s)
+        lineTo(foot.x - 1.2f * s, hipY + 9.5f * s)
+        lineTo(foot.x - 12f * s, hipY + 9.5f * s)
+        close()
+    }
+    drawPath(
+        shortsPath,
         brush = Brush.horizontalGradient(
-            colors = listOf(jerseyColor.copy(alpha = 0.96f), jerseyColor, Color(0xFF1A1212).copy(alpha = 0.45f)),
+            listOf(outfit.shortsColor, outfit.shortsColor, outfit.shortsShade),
             startX = foot.x - 12f * s,
-            endX = foot.x + 16f * s,
+            endX = foot.x + 12f * s,
         ),
-        topLeft = Offset(foot.x - 12f * s, foot.y - 48f * s - bob),
-        size = Size(24f * s, 21f * s),
-        cornerRadius = CornerRadius(7f * s),
     )
-    // Trim stripe on jersey
-    drawLine(
-        color = jerseyTrim,
-        start = Offset(foot.x - 11f * s, foot.y - 34f * s - bob),
-        end = Offset(foot.x + 11f * s, foot.y - 34f * s - bob),
-        strokeWidth = 2.5f * s,
+    drawPath(shortsPath, color = Color(0xFF120B07).copy(alpha = 0.25f), style = Stroke(width = 1.0f * s))
+
+    // 5. Back arm (upper arm, forearm, hand)
+    val armSwing = stride * 0.85f
+    drawAthleticArm(
+        shoulder = Offset(foot.x - 12.2f * s + leanX * 0.3f, shoulderY + 2f * s),
+        elbow = Offset(foot.x - 15.8f * s - armSwing * 0.28f, shoulderY + 12f * s + armSwing * 0.25f),
+        hand = Offset(foot.x - 14.5f * s - armSwing * 0.45f, shoulderY + 21f * s + armSwing * 0.45f),
+        outfit = outfit,
+        s = s,
+        isSunlitSide = true,
     )
 
-    // Dash speed streak aura
+    // 6. Athletic contoured torso (broad shoulders tapering into waist, 3D shaded)
+    val torsoPath = Path().apply {
+        moveTo(foot.x - 13.5f * s + leanX * 0.3f, shoulderY + 1.5f * s)
+        quadraticTo(foot.x + leanX * 0.4f, shoulderY - 3.5f * s, foot.x + 13.5f * s + leanX * 0.3f, shoulderY + 1.5f * s)
+        lineTo(foot.x + 10.2f * s, hipY - 2f * s)
+        lineTo(foot.x - 10.2f * s, hipY - 2f * s)
+        close()
+    }
+    drawPath(
+        torsoPath,
+        brush = Brush.horizontalGradient(
+            listOf(outfit.shirtHighlight, outfit.shirtColor, outfit.shirtShade),
+            startX = foot.x - 14f * s,
+            endX = foot.x + 14f * s,
+        ),
+    )
+    // Subtle shoulder / chest depth fold shadows
+    drawLine(
+        color = Color(0xFF1A0D07).copy(alpha = 0.2f),
+        start = Offset(foot.x - 8f * s, hipY - 3f * s),
+        end = Offset(foot.x + 8f * s, hipY - 3f * s),
+        strokeWidth = 1.6f * s,
+    )
+    // Neckline / collar (scoop for vest, crew neck for t-shirt)
+    if (outfit.isVest) {
+        drawArc(
+            color = outfit.skinColor,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = true,
+            topLeft = Offset(foot.x - 6.2f * s, shoulderY - 2f * s),
+            size = Size(12.4f * s, 9f * s),
+        )
+    } else {
+        drawArc(
+            color = outfit.shirtShade,
+            startAngle = 0f,
+            sweepAngle = 180f,
+            useCenter = false,
+            topLeft = Offset(foot.x - 5.2f * s, shoulderY - 2.2f * s),
+            size = Size(10.4f * s, 6f * s),
+            style = Stroke(width = 1.8f * s),
+        )
+    }
+
+    // 7. Front arm
+    drawAthleticArm(
+        shoulder = Offset(foot.x + 12.2f * s + leanX * 0.3f, shoulderY + 2f * s),
+        elbow = Offset(foot.x + 15.8f * s + armSwing * 0.28f, shoulderY + 12f * s - armSwing * 0.25f),
+        hand = Offset(foot.x + 14.5f * s + armSwing * 0.45f, shoulderY + 21f * s - armSwing * 0.45f),
+        outfit = outfit,
+        s = s,
+        isSunlitSide = false,
+    )
+
+    // Dash burst ring
     if (p.dashTimer > 0f) {
         drawOval(
-            color = SunGold.copy(alpha = 0.42f),
-            topLeft = Offset(foot.x - 20f * s, foot.y - 46f * s),
-            size = Size(40f * s, 44f * s),
+            color = SunGold.copy(alpha = 0.48f),
+            topLeft = Offset(foot.x - 21f * s, foot.y - 54f * s),
+            size = Size(42f * s, 50f * s),
             style = Stroke(width = 3f * s),
         )
     }
 
-    // 7. Head with warm sun rim highlight
-    val headCenter = Offset(foot.x, foot.y - 56f * s - bob)
-    drawCircle(color = skinColor, radius = 9.5f * s, center = headCenter)
-    drawArc(
-        color = Color(0xFF1D130E),
-        startAngle = 175f,
-        sweepAngle = 190f,
-        useCenter = true,
-        topLeft = Offset(headCenter.x - 9.8f * s, headCenter.y - 10f * s),
-        size = Size(19.6f * s, 14f * s),
-    )
-    // Tiny rim highlight from golden afternoon sun
-    drawCircle(
-        color = Color(0xFFFFD89B).copy(alpha = 0.35f),
-        radius = 3.2f * s,
-        center = Offset(headCenter.x - 3.6f * s, headCenter.y - 1.5f * s),
+    // 8. Neck
+    drawRect(
+        brush = Brush.horizontalGradient(listOf(outfit.skinHighlight, outfit.skinColor, outfit.skinShade)),
+        topLeft = Offset(headCenter.x - 3.6f * s, neckY - 3f * s),
+        size = Size(7.2f * s, 8f * s),
     )
 
-    // 8. Floating crisp name tag above head (TAWANDA / marker in bold red!)
+    // 9. Head with 3D sunlit skin shading, ears, subtle face features & unique hairstyle!
+    drawDetailedHeadAndHair(headCenter, outfit, p.facingX, p.facingY, elapsed, s)
+
+    // 10. Small clean floating name tag above head (compact DLS style!)
     val label = p.name
-    val badgeY = foot.y - 78f * s - bob
+    val badgeY = headCenter.y - 16.5f * s
     drawContext.canvas.nativeCanvas.apply {
-        labelTextPaint.textSize = (12.5f * s).coerceIn(22f, 36f)
+        labelTextPaint.textSize = (10.5f * s).coerceIn(19f, 29f)
         val textW = labelTextPaint.measureText(label)
-        val padH = 11f * s
-        val pillH = 20f * s
+        val padH = 7.5f * s
+        val pillH = 15.5f * s
         val pillTop = badgeY - pillH * 0.72f
         val pillBottom = pillTop + pillH
 
         labelBgPaint.color = when {
-            p.isMarker -> 0xE6C62222.toInt()
-            p.isUser -> 0xE6142A45.toInt()
-            else -> 0xCC1E120C.toInt()
+            p.isMarker -> 0xD8B91C1C.toInt()
+            p.isUser -> 0xCC111827.toInt()
+            else -> 0xA619100B.toInt()
         }
         drawRoundRect(
-            foot.x - textW * 0.5f - padH,
+            headCenter.x - textW * 0.5f - padH,
             pillTop,
-            foot.x + textW * 0.5f + padH,
+            headCenter.x + textW * 0.5f + padH,
             pillBottom,
             pillH * 0.5f,
             pillH * 0.5f,
             labelBgPaint,
         )
 
-        if (p.isUser || p.isMarker) {
-            labelBgPaint.style = Paint.Style.STROKE
-            labelBgPaint.strokeWidth = 2.2f
-            labelBgPaint.color = if (p.isMarker) 0xFFFF8888.toInt() else 0xFFFFFFFF.toInt()
-            drawRoundRect(
-                foot.x - textW * 0.5f - padH,
-                pillTop,
-                foot.x + textW * 0.5f + padH,
-                pillBottom,
-                pillH * 0.5f,
-                pillH * 0.5f,
-                labelBgPaint,
-            )
-            labelBgPaint.style = Paint.Style.FILL
-        }
+        labelTextPaint.color = if (p.isMarker) 0xFFFFF1F2.toInt() else 0xFFFBF5EA.toInt()
+        drawText(label, headCenter.x, pillBottom - pillH * 0.27f, labelTextPaint)
+    }
+}
 
-        labelTextPaint.color = if (p.isMarker) 0xFFFFF5F5.toInt() else 0xFFFBF3E4.toInt()
-        drawText(label, foot.x, pillBottom - pillH * 0.25f, labelTextPaint)
+private fun DrawScope.drawAthleticLeg(
+    hip: Offset,
+    knee: Offset,
+    ankle: Offset,
+    outfit: StreetOutfit,
+    s: Float,
+    facingX: Float,
+) {
+    // Thigh
+    drawLine(outfit.skinColor, hip, knee, 6.4f * s, StrokeCap.Round)
+    // Lower leg / calf
+    drawLine(outfit.skinShade, knee, ankle, 5.2f * s, StrokeCap.Round)
+    // Short athletic sock
+    val sockStart = Offset(knee.x + (ankle.x - knee.x) * 0.52f, knee.y + (ankle.y - knee.y) * 0.52f)
+    drawLine(outfit.sockColor, sockStart, ankle, 5.6f * s, StrokeCap.Butt)
+
+    // Proper football boot / sneaker pointing along facing direction
+    val toeDir = if (facingX >= 0f) 1f else -1f
+    val bootCenter = Offset(ankle.x + toeDir * 2.5f * s, ankle.y + 1.0f * s)
+    // Sole
+    drawOval(Color(0xFF1A1614), Offset(bootCenter.x - 5.8f * s, bootCenter.y - 1.2f * s), Size(11.6f * s, 4.6f * s))
+    // Upper boot
+    drawOval(outfit.bootColor, Offset(bootCenter.x - 5.5f * s, bootCenter.y - 3.2f * s), Size(11.0f * s, 5.2f * s))
+    // Boot stripe accent
+    drawLine(
+        outfit.bootAccent,
+        Offset(bootCenter.x - 2.5f * s, bootCenter.y - 1.0f * s),
+        Offset(bootCenter.x + 2.8f * s * toeDir, bootCenter.y - 0.5f * s),
+        1.8f * s,
+        StrokeCap.Round,
+    )
+}
+
+private fun DrawScope.drawAthleticArm(
+    shoulder: Offset,
+    elbow: Offset,
+    hand: Offset,
+    outfit: StreetOutfit,
+    s: Float,
+    isSunlitSide: Boolean,
+) {
+    // Short sleeve only if t-shirt (not vest)
+    val armSkin = if (isSunlitSide) outfit.skinColor else outfit.skinShade
+    drawLine(armSkin, shoulder, elbow, 5.0f * s, StrokeCap.Round)
+    drawLine(armSkin, elbow, hand, 4.2f * s, StrokeCap.Round)
+    // Hand
+    drawCircle(armSkin, radius = 2.6f * s, center = hand)
+
+    if (!outfit.isVest) {
+        val sleeveEnd = Offset(shoulder.x + (elbow.x - shoulder.x) * 0.55f, shoulder.y + (elbow.y - shoulder.y) * 0.55f)
+        drawLine(
+            color = if (isSunlitSide) outfit.shirtHighlight else outfit.shirtShade,
+            start = shoulder,
+            end = sleeveEnd,
+            strokeWidth = 7.2f * s,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+private fun DrawScope.drawDetailedHeadAndHair(
+    headCenter: Offset,
+    outfit: StreetOutfit,
+    facingX: Float,
+    facingY: Float,
+    elapsed: Float,
+    s: Float,
+) {
+    val headR = 9.0f * s
+
+    // Ears
+    drawCircle(outfit.skinShade, radius = 2.2f * s, center = Offset(headCenter.x - headR * 0.92f, headCenter.y + 0.5f * s))
+    drawCircle(outfit.skinShade, radius = 2.2f * s, center = Offset(headCenter.x + headR * 0.92f, headCenter.y + 0.5f * s))
+
+    // 3D-shaded spherical head
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(outfit.skinHighlight, outfit.skinColor, outfit.skinShade),
+            center = Offset(headCenter.x - headR * 0.35f, headCenter.y - headR * 0.3f),
+            radius = headR * 1.45f,
+        ),
+        radius = headR,
+        center = headCenter,
+    )
+
+    // Subtle facial features when player is mostly facing toward camera (facingY > -0.35f)
+    if (facingY > -0.35f) {
+        val eyeShiftX = (facingX * 2.2f).coerceIn(-2.2f, 2.2f) * s
+        val eyeY = headCenter.y + 0.8f * s
+        drawCircle(Color(0xFF1A100B), radius = 1.15f * s, center = Offset(headCenter.x - 2.9f * s + eyeShiftX, eyeY))
+        drawCircle(Color(0xFF1A100B), radius = 1.15f * s, center = Offset(headCenter.x + 2.9f * s + eyeShiftX, eyeY))
+        // Nose/brow subtle shadow
+        drawLine(outfit.skinShade, Offset(headCenter.x + eyeShiftX, eyeY + 0.5f * s), Offset(headCenter.x + eyeShiftX, eyeY + 2.8f * s), 1.0f * s)
+    }
+
+    // Distinct hairstyle per street player!
+    when (outfit.hairStyle) {
+        HairStyle.SHORT_CUT -> {
+            drawArc(
+                color = outfit.hairColor,
+                startAngle = 175f,
+                sweepAngle = 190f,
+                useCenter = true,
+                topLeft = Offset(headCenter.x - headR * 1.02f, headCenter.y - headR * 1.05f),
+                size = Size(headR * 2.04f, headR * 1.35f),
+            )
+        }
+        HairStyle.HIGH_FADE -> {
+            drawArc(
+                color = outfit.hairColor,
+                startAngle = 185f,
+                sweepAngle = 170f,
+                useCenter = true,
+                topLeft = Offset(headCenter.x - headR * 0.96f, headCenter.y - headR * 1.25f),
+                size = Size(headR * 1.92f, headR * 1.45f),
+            )
+            // Razor fade highlight rim
+            drawArc(
+                color = Color(0xFF3E2D24).copy(alpha = 0.5f),
+                startAngle = 195f,
+                sweepAngle = 150f,
+                useCenter = false,
+                topLeft = Offset(headCenter.x - headR * 0.9f, headCenter.y - headR * 1.15f),
+                size = Size(headR * 1.8f, headR * 1.2f),
+                style = Stroke(width = 1.4f * s),
+            )
+        }
+        HairStyle.DREADLOCKS -> {
+            // Crown locs + flowing swaying dreads down the sides/back
+            val sway = sin(elapsed * 5f + headCenter.x * 0.04f) * 1.8f * s
+            for (i in -3..3) {
+                val dx = i * 2.5f * s
+                val len = (7.5f + (3 - abs(i)) * 1.2f) * s
+                drawLine(
+                    color = outfit.hairColor,
+                    start = Offset(headCenter.x + dx, headCenter.y - headR * 0.65f),
+                    end = Offset(headCenter.x + dx * 1.25f + sway, headCenter.y - headR * 0.2f + len),
+                    strokeWidth = 2.4f * s,
+                    cap = StrokeCap.Round,
+                )
+            }
+            drawArc(
+                color = outfit.hairColor,
+                startAngle = 175f,
+                sweepAngle = 190f,
+                useCenter = true,
+                topLeft = Offset(headCenter.x - headR * 1.04f, headCenter.y - headR * 1.12f),
+                size = Size(headR * 2.08f, headR * 1.4f),
+            )
+        }
+        HairStyle.BALD -> {
+            // Realistic sunlit scalp specular highlight
+            drawOval(
+                color = Color(0xFFFFE1BC).copy(alpha = 0.42f),
+                topLeft = Offset(headCenter.x - headR * 0.55f, headCenter.y - headR * 0.82f),
+                size = Size(headR * 0.72f, headR * 0.48f),
+            )
+        }
+        HairStyle.CAP -> {
+            // Baseball cap dome + curved visor brim
+            drawArc(
+                color = outfit.capColor,
+                startAngle = 172f,
+                sweepAngle = 196f,
+                useCenter = true,
+                topLeft = Offset(headCenter.x - headR * 1.08f, headCenter.y - headR * 1.16f),
+                size = Size(headR * 2.16f, headR * 1.55f),
+            )
+            // Visor brim pointing toward facing direction
+            val brimDir = if (facingX >= 0f) 1f else -1f
+            drawOval(
+                color = Color(0xFF17181C),
+                topLeft = Offset(headCenter.x - headR * 0.65f + brimDir * 4.2f * s, headCenter.y - headR * 0.38f),
+                size = Size(headR * 1.45f, headR * 0.44f),
+            )
+            drawCircle(SunGold, radius = 1.3f * s, center = Offset(headCenter.x, headCenter.y - headR * 1.08f))
+        }
     }
 }
 
 private fun DrawScope.drawBallTrail(proj: IsoProjector, ball: BallState, equippedBall: ShopItem) {
     if (ball.trailPoints.size < 2) return
     ball.trailPoints.forEachIndexed { idx, (tx, ty) ->
-        val alpha = (idx.toFloat() / ball.trailPoints.size) * 0.42f
+        val alpha = (idx.toFloat() / ball.trailPoints.size) * 0.36f
         val pos = proj.project(tx, ty)
         drawCircle(
             color = equippedBall.accentColor.copy(alpha = alpha),
-            radius = (4f + idx * 0.7f) * proj.scaleAt(ty),
+            radius = (3.8f + idx * 0.6f) * proj.scaleAt(ty),
             center = pos,
         )
     }
@@ -901,52 +1454,42 @@ private fun DrawScope.drawBall3D(proj: IsoProjector, ball: BallState, equippedBa
     val ground = proj.project(ball.x, ball.y, 0f)
     val pos = proj.project(ball.x, ball.y, ball.z)
     val s = proj.scaleAt(ball.y)
-    val radius = 10.5f * s
+    val radius = 10.2f * s
 
-    // Ground shadow stays on dirt and shrinks slightly when ball bounces
     val shadowScale = (1f - ball.z * 0.9f).coerceIn(0.45f, 1f)
     drawOval(
-        color = Color(0xFF1D0B04).copy(alpha = 0.45f * shadowScale),
-        topLeft = Offset(ground.x - radius * 1.05f * shadowScale + 4f * s, ground.y - radius * 0.45f * shadowScale + 3f * s),
-        size = Size(radius * 2.1f * shadowScale, radius * 0.95f * shadowScale),
+        brush = Brush.radialGradient(
+            listOf(Color(0xFF1A0A04).copy(alpha = 0.52f * shadowScale), Color.Transparent),
+            center = Offset(ground.x + 5f * s, ground.y + 3f * s),
+            radius = radius * 1.45f * shadowScale,
+        ),
+        topLeft = Offset(ground.x - radius * 1.1f * shadowScale + 5f * s, ground.y - radius * 0.5f * shadowScale + 3f * s),
+        size = Size(radius * 2.2f * shadowScale, radius * 1.0f * shadowScale),
     )
 
-    // 3D sphere shading
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(Color.White.copy(alpha = 0.95f), equippedBall.accentColor, equippedBall.secondaryColor.copy(alpha = 0.75f)),
+            colors = listOf(Color.White.copy(alpha = 0.96f), equippedBall.accentColor, equippedBall.secondaryColor.copy(alpha = 0.78f)),
             center = Offset(pos.x - radius * 0.35f, pos.y - radius * 0.35f),
-            radius = radius * 1.3f,
+            radius = radius * 1.32f,
         ),
         radius = radius,
         center = pos,
     )
 
-    // Rotating classic street football panels
     rotate(degrees = (ball.rollAngle * 57.3f), pivot = pos) {
-        drawCircle(
-            color = equippedBall.secondaryColor,
-            radius = radius * 0.38f,
-            center = pos,
-        )
+        drawCircle(equippedBall.secondaryColor, radius * 0.38f, pos)
         for (i in 0 until 5) {
             val a = i * (2f * PI.toFloat() / 5f)
-            val px = pos.x + cos(a) * radius * 0.68f
-            val py = pos.y + sin(a) * radius * 0.68f
             drawCircle(
-                color = equippedBall.secondaryColor,
-                radius = radius * 0.24f,
-                center = Offset(px, py),
+                equippedBall.secondaryColor,
+                radius * 0.24f,
+                Offset(pos.x + cos(a) * radius * 0.68f, pos.y + sin(a) * radius * 0.68f),
             )
         }
     }
 
-    drawCircle(
-        color = Color(0xFF1A120E).copy(alpha = 0.4f),
-        radius = radius,
-        center = pos,
-        style = Stroke(width = 1.4f),
-    )
+    drawCircle(Color(0xFF1A120E).copy(alpha = 0.42f), radius, pos, style = Stroke(width = 1.4f))
 }
 
 private fun DrawScope.drawDustParticles(proj: IsoProjector, snapshot: MatchSnapshot) {
@@ -954,45 +1497,58 @@ private fun DrawScope.drawDustParticles(proj: IsoProjector, snapshot: MatchSnaps
         val ratio = 1f - (d.life / d.maxLife)
         val pos = proj.project(d.x, d.y, d.z)
         drawCircle(
-            color = Color(d.colorHex).copy(alpha = ratio * 0.55f),
+            color = Color(d.colorHex).copy(alpha = ratio * 0.5f),
             radius = (d.radius * 260f * (1.25f - ratio * 0.4f)) * proj.scaleAt(d.y),
             center = pos,
         )
     }
 }
 
-private fun DrawScope.drawWarmSunGlaze(proj: IsoProjector, elapsed: Float) {
-    // Subtle sunbeam from top-left corner
+private fun DrawScope.drawWarmSunGlaze(elapsed: Float) {
     val beam = Path().apply {
         moveTo(0f, 0f)
-        lineTo(size.width * 0.45f, 0f)
-        lineTo(size.width * 0.92f, size.height * 0.72f)
-        lineTo(size.width * 0.16f, size.height * 0.72f)
+        lineTo(size.width * 0.42f, 0f)
+        lineTo(size.width * 0.94f, size.height * 0.74f)
+        lineTo(size.width * 0.14f, size.height * 0.74f)
         close()
     }
     drawPath(
         beam,
         brush = Brush.verticalGradient(
-            listOf(Color(0xFFFFD88A).copy(alpha = 0.14f), Color.Transparent)
+            listOf(Color(0xFFFFD88A).copy(alpha = 0.16f), Color.Transparent),
         ),
     )
 
-    // Floating sunlit dust motes
-    for (i in 0 until 14) {
-        val mx = ((i * 73f + elapsed * (10f + (i % 4) * 3f)) % size.width)
-        val my = ((i * 119f + sin(elapsed * 0.9f + i) * 28f) % (size.height * 0.85f))
-        val alpha = 0.16f + 0.12f * sin(elapsed * 2f + i)
-        drawCircle(color = Color(0xFFFFE1A8).copy(alpha = alpha), radius = 2f + (i % 3), center = Offset(mx, my))
+    for (i in 0 until 16) {
+        val mx = ((i * 73f + elapsed * (9f + (i % 4) * 3f)) % size.width)
+        val my = ((i * 119f + sin(elapsed * 0.9f + i) * 26f) % (size.height * 0.88f))
+        val alpha = 0.14f + 0.12f * sin(elapsed * 2f + i)
+        drawCircle(Color(0xFFFFE1A8).copy(alpha = alpha), radius = 1.8f + (i % 3), center = Offset(mx, my))
     }
+}
+
+private fun DrawScope.drawScreenVignette() {
+    drawRect(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color.Transparent,
+                Color.Transparent,
+                Color(0xFF140804).copy(alpha = 0.28f),
+                Color(0xFF0E0502).copy(alpha = 0.58f),
+            ),
+            center = Offset(size.width * 0.5f, size.height * 0.52f),
+            radius = maxOf(size.width, size.height) * 0.68f,
+        ),
+    )
 }
 
 private fun DrawScope.drawCallouts(proj: IsoProjector, snapshot: MatchSnapshot) {
     drawContext.canvas.nativeCanvas.apply {
         for (c in snapshot.callouts) {
-            val pos = proj.project(c.x, c.y, 0.25f)
+            val pos = proj.project(c.x, c.y, 0.28f)
             val progress = c.age / c.maxAge
             val alpha = ((1f - progress) * 255).toInt().coerceIn(0, 255)
-            calloutPaint.textSize = if (c.isAlert) 48f else 38f
+            calloutPaint.textSize = if (c.isAlert) 48f else 36f
             calloutPaint.color = when {
                 c.isAlert -> android.graphics.Color.argb(alpha, 255, 92, 92)
                 c.isGold -> android.graphics.Color.argb(alpha, 255, 214, 96)
