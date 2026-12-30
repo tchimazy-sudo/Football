@@ -1,5 +1,5 @@
 {
-  "name": "Rondo Yard",
+  "name": "Man in the Middle",
   "description": "Isometric street football rondo game set in sunlit township dirt yards. Keep the ball away from Tawanda, reach 15 passes, and win!",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Rondo Yard"
+rootProject.name = "Man in the Middle"
 
 include(":app")

@@ -11,7 +11,6 @@ import com.example.model.PlayerEntity
 import com.example.model.VenueType
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.acos
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -104,6 +103,8 @@ class RondoGameEngine(
                 facingY = -1f,
                 skinColorHex = 0xFF7B4A2E,
                 hairStyle = 0,
+                heightScale = 1.00f,
+                buildScale = 1.00f,
                 stamina = 1f,
                 speedRating = 88,
                 passRating = 90,
@@ -123,6 +124,8 @@ class RondoGameEngine(
                 facingY = 0.6f,
                 skinColorHex = 0xFF8C5A3B,
                 hairStyle = 1,
+                heightScale = 0.95f,
+                buildScale = 0.95f,
                 stamina = 1f,
                 speedRating = 84,
                 passRating = 82,
@@ -142,6 +145,8 @@ class RondoGameEngine(
                 facingY = 0.9f,
                 skinColorHex = 0xFF6B3E26,
                 hairStyle = 2,
+                heightScale = 0.96f,
+                buildScale = 1.12f,
                 stamina = 1f,
                 speedRating = 81,
                 passRating = 86,
@@ -161,6 +166,8 @@ class RondoGameEngine(
                 facingY = 0.6f,
                 skinColorHex = 0xFF9A6848,
                 hairStyle = 0,
+                heightScale = 1.07f,
+                buildScale = 0.90f,
                 stamina = 1f,
                 speedRating = 79,
                 passRating = 85,
@@ -180,6 +187,8 @@ class RondoGameEngine(
                 facingY = -0.4f,
                 skinColorHex = 0xFF7D4E32,
                 hairStyle = 1,
+                heightScale = 0.92f,
+                buildScale = 0.97f,
                 stamina = 1f,
                 speedRating = 87,
                 passRating = 84,
@@ -199,6 +208,8 @@ class RondoGameEngine(
                 facingY = 1f,
                 skinColorHex = 0xFF633720,
                 hairStyle = 2,
+                heightScale = 1.06f,
+                buildScale = 1.08f,
                 stamina = 1f,
                 speedRating = 89,
                 passRating = 76,
@@ -346,7 +357,16 @@ class RondoGameEngine(
         elapsedTime += dt
 
         if (status == MatchStatus.WIN) {
+            updateCelebrationPlayers(dt)
             updateConfetti(dt)
+            updateDust(dt)
+            updateCallouts(dt)
+            updateCameraLerp(dt)
+            return rebuildSnapshot()
+        }
+
+        if (status == MatchStatus.TIME_UP) {
+            updateEliminatedWalkOff(dt)
             updateDust(dt)
             updateCallouts(dt)
             updateCameraLerp(dt)
@@ -649,6 +669,17 @@ class RondoGameEngine(
                 )
             }
 
+            // Compute banking turnLean smoothly from facing cross-product with velocity direction
+            val speedForTurn = hypot(vx, vy)
+            val targetTurnLean = if (speedForTurn > 0.14f) {
+                val cross = (p.facingX * (vy / speedForTurn) - p.facingY * (vx / speedForTurn)).coerceIn(-1f, 1f)
+                (cross * (speedForTurn * 1.45f).coerceIn(0f, 1f)).coerceIn(-1f, 1f)
+            } else {
+                0f
+            }
+            val nextTurnLean = p.turnLean + (targetTurnLean - p.turnLean) * (dt * 11f).coerceAtMost(1f)
+            val nextSlumped = p.isSlumped && swapCooldownTimer > 0.05f
+
             players[i] = p.copy(
                 x = nx,
                 y = ny,
@@ -660,6 +691,8 @@ class RondoGameEngine(
                 kickAnim = newKick,
                 lungeAnim = lungeAnim,
                 controlAnim = newControl,
+                turnLean = nextTurnLean,
+                isSlumped = nextSlumped,
                 dashTimer = newDash,
                 dashCooldown = newCooldown,
                 stamina = nextStamina,
@@ -1014,6 +1047,7 @@ class RondoGameEngine(
                     holdTimer = 0f,
                     dashTimer = 0f,
                     lungeAnim = 0f,
+                    isSlumped = true,
                 )
                 players[markerIdx] = marker.copy(
                     isMarker = false,
@@ -1025,6 +1059,7 @@ class RondoGameEngine(
                     homeY = userOld.homeY,
                     holdTimer = 0f,
                     lungeAnim = 0f,
+                    isSlumped = false,
                 )
             }
 
@@ -1068,6 +1103,7 @@ class RondoGameEngine(
                 homeY = userHome.second,
                 holdTimer = 0f,
                 lungeAnim = 0f,
+                isSlumped = false,
             )
             players[aiIdx] = aiOld.copy(
                 isMarker = true,
@@ -1079,6 +1115,7 @@ class RondoGameEngine(
                 homeY = 0f,
                 holdTimer = 0f,
                 lungeAnim = 0f,
+                isSlumped = true,
             )
             ball = BallState(
                 x = userHome.first,
@@ -1107,6 +1144,18 @@ class RondoGameEngine(
             bestStreakThisMatch * 2
         }
         if (won) {
+            for (i in players.indices) {
+                val p = players[i]
+                players[i] = p.copy(
+                    vx = 0f,
+                    vy = 0f,
+                    celebrateAnim = if (!p.isMarker) 0.01f else 0f,
+                    isSlumped = p.isMarker,
+                    callingForBall = false,
+                    facingX = 0f,
+                    facingY = 1f,
+                )
+            }
             fireEvent(MatchEvent.WIN)
             val palette = listOf(0xFFF26419, 0xFFF6B73C, 0xFF1E78D6, 0xFFFBF3E4, 0xFF2FB36D)
             confetti = (0 until 72).map {
@@ -1121,6 +1170,69 @@ class RondoGameEngine(
                     colorHex = palette[it % palette.size],
                 )
             }.toMutableList()
+        } else {
+            for (i in players.indices) {
+                val p = players[i]
+                players[i] = p.copy(
+                    vx = 0f,
+                    vy = 0f,
+                    callingForBall = false,
+                    isSlumped = p.isMarker,
+                    eliminatedWalkOff = if (p.isMarker) 0.01f else 0f,
+                    celebrateAnim = 0f,
+                )
+            }
+        }
+    }
+
+    private fun updateCelebrationPlayers(dt: Float) {
+        for (i in players.indices) {
+            val p = players[i]
+            if (!p.isMarker) {
+                players[i] = p.copy(
+                    celebrateAnim = p.celebrateAnim + dt,
+                    walkPhase = p.walkPhase + dt * 5.2f,
+                    turnLean = p.turnLean * (1f - (dt * 6f).coerceAtMost(1f)),
+                )
+            } else {
+                players[i] = p.copy(
+                    eliminatedWalkOff = (p.eliminatedWalkOff + dt * 0.24f).coerceAtMost(1f),
+                    walkPhase = p.walkPhase + dt * 3.1f,
+                    x = (p.x + dt * 0.22f).coerceAtMost(1.15f),
+                    facingX = 1f,
+                    facingY = 0.15f,
+                    isSlumped = true,
+                )
+            }
+        }
+    }
+
+    private fun updateEliminatedWalkOff(dt: Float) {
+        for (i in players.indices) {
+            val p = players[i]
+            if (p.isMarker) {
+                val nextProgress = (p.eliminatedWalkOff + dt * 0.30f).coerceAtMost(1f)
+                players[i] = p.copy(
+                    eliminatedWalkOff = nextProgress,
+                    x = (p.x + dt * 0.28f).coerceAtMost(1.22f),
+                    y = p.y + (0.08f - p.y) * (dt * 0.8f).coerceAtMost(1f),
+                    vx = 0.26f,
+                    vy = 0f,
+                    facingX = 1f,
+                    facingY = 0.2f,
+                    walkPhase = p.walkPhase + dt * 3.4f,
+                    isSlumped = true,
+                    turnLean = 0f,
+                )
+            } else {
+                // Passers relax & bounce gently watching the walk-off
+                players[i] = p.copy(
+                    vx = 0f,
+                    vy = 0f,
+                    walkPhase = p.walkPhase + dt * 2.0f,
+                    turnLean = p.turnLean * (1f - (dt * 6f).coerceAtMost(1f)),
+                )
+            }
         }
     }
 

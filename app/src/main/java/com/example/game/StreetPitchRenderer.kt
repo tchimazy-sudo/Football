@@ -1032,13 +1032,15 @@ private fun DrawScope.drawStreetPlayerDLS(
     elapsed: Float,
 ) {
     val foot = proj.project(p.x, p.y)
-    val s = proj.scaleAt(p.y) * 1.12f
+    val baseScale = proj.scaleAt(p.y) * 1.12f
+    val s = baseScale * p.heightScale
+    val wScale = baseScale * p.buildScale
     val outfit = streetOutfitFor(p)
 
     // 1. Soft multi-layered shadow moving smoothly under player + long afternoon cast shadow
     val longShadow = Path().apply {
-        moveTo(foot.x - 11f * s, foot.y + 1f * s)
-        lineTo(foot.x + 11f * s, foot.y + 1f * s)
+        moveTo(foot.x - 11f * wScale, foot.y + 1f * s)
+        lineTo(foot.x + 11f * wScale, foot.y + 1f * s)
         lineTo(foot.x + 56f * s, foot.y + 20f * s)
         lineTo(foot.x + 28f * s, foot.y + 26f * s)
         close()
@@ -1055,22 +1057,22 @@ private fun DrawScope.drawStreetPlayerDLS(
         brush = Brush.radialGradient(
             listOf(Color(0xFF1A0A04).copy(alpha = 0.45f), Color.Transparent),
             center = foot,
-            radius = 22f * s,
+            radius = 22f * wScale,
         ),
-        topLeft = Offset(foot.x - 22f * s, foot.y - 10f * s),
-        size = Size(44f * s, 20f * s),
+        topLeft = Offset(foot.x - 22f * wScale, foot.y - 10f * s),
+        size = Size(44f * wScale, 20f * s),
     )
 
     // 2. Crisp white selection ring under YOU (or subtle crimson marker ring if someone else is in the middle)
     if (p.isUser) {
         val pulse = 1f + sin(elapsed * 4.5f) * 0.045f
-        val rw = 48f * s * pulse
-        val rh = 24f * s * pulse
+        val rw = 48f * wScale * pulse
+        val rh = 24f * baseScale * pulse
         drawOval(
             color = if (p.isMarker) MarkerRedLight else Color.White,
             topLeft = Offset(foot.x - rw * 0.5f, foot.y - rh * 0.5f),
             size = Size(rw, rh),
-            style = Stroke(width = 3.6f * s),
+            style = Stroke(width = 3.6f * baseScale),
         )
         drawOval(
             color = (if (p.isMarker) MarkerRed else Color.White).copy(alpha = 0.16f),
@@ -1078,181 +1080,227 @@ private fun DrawScope.drawStreetPlayerDLS(
             size = Size(rw, rh),
         )
     } else if (p.isMarker) {
-        val rw = 38f * s
-        val rh = 19f * s
+        val rw = 38f * wScale
+        val rh = 19f * baseScale
         drawOval(
             color = MarkerRedLight.copy(alpha = 0.72f),
             topLeft = Offset(foot.x - rw * 0.5f, foot.y - rh * 0.5f),
             size = Size(rw, rh),
-            style = Stroke(width = 2.4f * s),
+            style = Stroke(width = 2.4f * baseScale),
         )
     } else if (hasBall) {
         drawOval(
             color = SunGold.copy(alpha = 0.58f),
-            topLeft = Offset(foot.x - 20f * s, foot.y - 10f * s),
-            size = Size(40f * s, 20f * s),
-            style = Stroke(width = 2.2f * s),
+            topLeft = Offset(foot.x - 20f * wScale, foot.y - 10f * baseScale),
+            size = Size(40f * wScale, 20f * baseScale),
+            style = Stroke(width = 2.2f * baseScale),
         )
     }
 
-    // Animation kinematics (realistic athletic run cycle, sprint/dash lean, idle bounce, lunge & control)
+    // Animation kinematics (idle bounce, run cycle, turn bank, pass kick, control touch, dash lean, lunge, celebration, walk-off)
     val speed = kotlin.math.hypot(p.vx, p.vy)
-    val moveAmp = (speed * 1.45f).coerceIn(0f, 1f)
-    val idleBounce = if (moveAmp < 0.15f) sin(elapsed * 3.8f + p.number) * 1.8f * s else 0f
-    val stride = sin(p.walkPhase) * 11.5f * s * moveAmp
+    val isCelebrating = p.celebrateAnim > 0f
+    val moveAmp = when {
+        p.isSlumped && p.eliminatedWalkOff > 0f -> 0.58f
+        else -> (speed * 1.45f).coerceIn(0f, 1f)
+    }
+    val idleBounce = if (!isCelebrating && moveAmp < 0.15f) sin(elapsed * 3.8f + p.number) * 1.8f * s else 0f
+    val celebrateJump = if (isCelebrating) abs(sin(p.celebrateAnim * 6.5f + p.number * 0.8f)) * 18f * s else 0f
+    val strideScale = if (p.isSlumped) 0.72f else 1.0f
+    val stride = sin(p.walkPhase) * 11.5f * s * moveAmp * strideScale
     val kickForward = sin(p.kickAnim * PI.toFloat()) * 14f * s
     val lungeReach = sin(p.lungeAnim * PI.toFloat()) * 18f * s
     val controlDip = sin(p.controlAnim * PI.toFloat()) * 3.5f * s
-    val bob = abs(cos(p.walkPhase)) * 3.2f * s * moveAmp + idleBounce - controlDip
+    val slumpDrop = if (p.isSlumped) 4.2f * s else 0f
+    val bob = abs(cos(p.walkPhase)) * 3.2f * s * moveAmp + idleBounce + celebrateJump - controlDip
 
-    // Body leans forward when sprinting, leans even more during Dash!
+    // Body leans forward when sprinting, leans even more during Dash, droops when slumped
     val leanFactor = when {
         p.dashTimer > 0f -> 9.2f
+        p.isSlumped -> 4.6f
         moveAmp > 0.55f -> 5.8f
         else -> 2.4f
     }
-    val leanX = p.facingX * leanFactor * s * moveAmp.coerceAtLeast(if (p.dashTimer > 0f) 1f else 0f)
+    val leanX = p.facingX * leanFactor * s * moveAmp.coerceAtLeast(if (p.dashTimer > 0f || p.isSlumped) 0.85f else 0f)
     val leanY = p.facingY * (leanFactor * 0.35f) * s * moveAmp
 
-    val hipY = foot.y - 31f * s - bob
-    val shoulderY = foot.y - 54f * s - bob + leanY
-    val neckY = foot.y - 57f * s - bob + leanY
-    val headCenter = Offset(foot.x + leanX * 0.95f, foot.y - 66f * s - bob + leanY * 1.1f)
+    val hipY = foot.y - 31f * s - bob + slumpDrop * 0.35f
+    val shoulderY = foot.y - 54f * s - bob + leanY + slumpDrop
+    val neckY = foot.y - 57f * s - bob + leanY + slumpDrop * 1.1f
+    val headCenter = Offset(foot.x + leanX * 0.95f, foot.y - 66f * s - bob + leanY * 1.1f + slumpDrop * 1.45f)
 
-    // Left / Right leg joints (hip -> knee -> ankle -> boot)
-    val lHip = Offset(foot.x - 5.5f * s, hipY)
-    val rHip = Offset(foot.x + 5.5f * s, hipY)
-    val lFoot = Offset(foot.x - 6.2f * s + stride * 0.34f, foot.y - bob * 0.15f + stride * 0.48f)
-    val rFoot = Offset(
-        foot.x + 6.2f * s - stride * 0.34f + p.facingX * (kickForward * 0.72f + lungeReach * 0.95f),
-        foot.y - bob * 0.15f - stride * 0.48f - kickForward * 0.45f + p.facingY * lungeReach * 0.52f,
-    )
-    val lKnee = Offset((lHip.x + lFoot.x) * 0.5f - 1.0f * s, (lHip.y + lFoot.y) * 0.5f - abs(stride) * 0.15f)
-    val rKnee = Offset(
-        (rHip.x + rFoot.x) * 0.5f + 1.0f * s + p.facingX * (kickForward + lungeReach) * 0.25f,
-        (rHip.y + rFoot.y) * 0.5f - abs(stride) * 0.15f - kickForward * 0.22f,
-    )
-
-    // 3. Legs (sculpted thigh, knee, calf, sock, and detailed colored boot/sneaker)
-    drawAthleticLeg(lHip, lKnee, lFoot, outfit, s, facingX = p.facingX)
-    drawAthleticLeg(rHip, rKnee, rFoot, outfit, s, facingX = p.facingX)
-
-    // 4. Tailored shorts (two distinct pant legs + waist band shadow)
-    val shortsPath = Path().apply {
-        moveTo(foot.x - 10.5f * s + leanX * 0.18f, hipY - 4f * s)
-        lineTo(foot.x + 10.5f * s + leanX * 0.18f, hipY - 4f * s)
-        lineTo(foot.x + 12f * s, hipY + 9.5f * s)
-        lineTo(foot.x + 1.2f * s, hipY + 9.5f * s)
-        lineTo(foot.x, hipY + 4.5f * s)
-        lineTo(foot.x - 1.2f * s, hipY + 9.5f * s)
-        lineTo(foot.x - 12f * s, hipY + 9.5f * s)
-        close()
-    }
-    drawPath(
-        shortsPath,
-        brush = Brush.horizontalGradient(
-            listOf(outfit.shortsColor, outfit.shortsColor, outfit.shortsShade),
-            startX = foot.x - 12f * s,
-            endX = foot.x + 12f * s,
-        ),
-    )
-    drawPath(shortsPath, color = Color(0xFF120B07).copy(alpha = 0.25f), style = Stroke(width = 1.0f * s))
-
-    // 5. Back arm (swings opposite to legs; raises & waves when teammate calls for ball!)
-    val armSwing = stride * 0.95f
-    drawAthleticArm(
-        shoulder = Offset(foot.x - 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
-        elbow = Offset(foot.x - 15.8f * s + leanX * 0.35f - armSwing * 0.30f, shoulderY + 12f * s + armSwing * 0.28f),
-        hand = Offset(foot.x - 14.5f * s + leanX * 0.2f - armSwing * 0.50f, shoulderY + 21f * s + armSwing * 0.48f),
-        outfit = outfit,
-        s = s,
-        isSunlitSide = true,
-    )
-
-    // 6. Athletic contoured torso (broad shoulders tapering into waist, leaning forward when running/dashing)
-    val torsoPath = Path().apply {
-        moveTo(foot.x - 13.5f * s + leanX * 0.65f, shoulderY + 1.5f * s)
-        quadraticTo(foot.x + leanX * 0.72f, shoulderY - 3.5f * s, foot.x + 13.5f * s + leanX * 0.65f, shoulderY + 1.5f * s)
-        lineTo(foot.x + 10.2f * s + leanX * 0.15f, hipY - 2f * s)
-        lineTo(foot.x - 10.2f * s + leanX * 0.15f, hipY - 2f * s)
-        close()
-    }
-    drawPath(
-        torsoPath,
-        brush = Brush.horizontalGradient(
-            listOf(outfit.shirtHighlight, outfit.shirtColor, outfit.shirtShade),
-            startX = foot.x - 14f * s + leanX * 0.3f,
-            endX = foot.x + 14f * s + leanX * 0.3f,
-        ),
-    )
-    drawLine(
-        color = Color(0xFF1A0D07).copy(alpha = 0.2f),
-        start = Offset(foot.x - 8f * s + leanX * 0.15f, hipY - 3f * s),
-        end = Offset(foot.x + 8f * s + leanX * 0.15f, hipY - 3f * s),
-        strokeWidth = 1.6f * s,
-    )
-    if (outfit.isVest) {
-        drawArc(
-            color = outfit.skinColor,
-            startAngle = 0f,
-            sweepAngle = 180f,
-            useCenter = true,
-            topLeft = Offset(foot.x - 6.2f * s + leanX * 0.62f, shoulderY - 2f * s),
-            size = Size(12.4f * s, 9f * s),
+    // Smooth banking tilt when cutting or turning sharply
+    withTransform({
+        rotate(degrees = (p.turnLean * 7.5f).coerceIn(-8f, 8f), pivot = foot)
+    }) {
+        // Left / Right leg joints (hip -> knee -> ankle -> boot)
+        val hipHalf = 5.5f * wScale
+        val lHip = Offset(foot.x - hipHalf, hipY)
+        val rHip = Offset(foot.x + hipHalf, hipY)
+        val lFoot = Offset(foot.x - (6.2f * wScale) + stride * 0.34f, foot.y - bob * 0.15f - celebrateJump * 0.72f + stride * 0.48f)
+        val rFoot = Offset(
+            foot.x + (6.2f * wScale) - stride * 0.34f + p.facingX * (kickForward * 0.72f + lungeReach * 0.95f),
+            foot.y - bob * 0.15f - celebrateJump * 0.72f - stride * 0.48f - kickForward * 0.45f + p.facingY * lungeReach * 0.52f,
         )
-    } else {
-        drawArc(
-            color = outfit.shirtShade,
-            startAngle = 0f,
-            sweepAngle = 180f,
-            useCenter = false,
-            topLeft = Offset(foot.x - 5.2f * s + leanX * 0.62f, shoulderY - 2.2f * s),
-            size = Size(10.4f * s, 6f * s),
-            style = Stroke(width = 1.8f * s),
+        val lKnee = Offset((lHip.x + lFoot.x) * 0.5f - 1.0f * s, (lHip.y + lFoot.y) * 0.5f - abs(stride) * 0.15f)
+        val rKnee = Offset(
+            (rHip.x + rFoot.x) * 0.5f + 1.0f * s + p.facingX * (kickForward + lungeReach) * 0.25f,
+            (rHip.y + rFoot.y) * 0.5f - abs(stride) * 0.15f - kickForward * 0.22f,
         )
-    }
 
-    // 7. Front arm: raises hand and waves when teammate is open & calling for ball!
-    if (p.callingForBall) {
-        val wave = sin(elapsed * 8.5f + p.number) * 4.5f * s
-        drawAthleticArm(
-            shoulder = Offset(foot.x + 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
-            elbow = Offset(foot.x + 17.5f * s + wave * 0.4f, shoulderY - 10f * s),
-            hand = Offset(foot.x + 15.2f * s + wave, shoulderY - 22f * s),
+        // 3. Legs (sculpted thigh, knee, calf, sock, and detailed colored boot/sneaker)
+        drawAthleticLeg(lHip, lKnee, lFoot, outfit, s, facingX = p.facingX)
+        drawAthleticLeg(rHip, rKnee, rFoot, outfit, s, facingX = p.facingX)
+
+        // 4. Tailored shorts (two distinct pant legs + waist band shadow)
+        val shortsPath = Path().apply {
+            moveTo(foot.x - 10.5f * wScale + leanX * 0.18f, hipY - 4f * s)
+            lineTo(foot.x + 10.5f * wScale + leanX * 0.18f, hipY - 4f * s)
+            lineTo(foot.x + 12f * wScale, hipY + 9.5f * s)
+            lineTo(foot.x + 1.2f * wScale, hipY + 9.5f * s)
+            lineTo(foot.x, hipY + 4.5f * s)
+            lineTo(foot.x - 1.2f * wScale, hipY + 9.5f * s)
+            lineTo(foot.x - 12f * wScale, hipY + 9.5f * s)
+            close()
+        }
+        drawPath(
+            shortsPath,
+            brush = Brush.horizontalGradient(
+                listOf(outfit.shortsColor, outfit.shortsColor, outfit.shortsShade),
+                startX = foot.x - 12f * wScale,
+                endX = foot.x + 12f * wScale,
+            ),
+        )
+        drawPath(shortsPath, color = Color(0xFF120B07).copy(alpha = 0.25f), style = Stroke(width = 1.0f * s))
+
+        // 5. Back arm (raises high in celebration V, droops when slumped, swings opposite to legs while running)
+        val armSwing = stride * (if (p.isSlumped) 0.45f else 0.95f)
+        if (isCelebrating) {
+            val pump = sin(p.celebrateAnim * 10f + p.number) * 5.0f * s
+            drawAthleticArm(
+                shoulder = Offset(foot.x - 12.2f * wScale + leanX * 0.45f, shoulderY + 2f * s),
+                elbow = Offset(foot.x - 19.5f * wScale, shoulderY - 9f * s + pump * 0.4f),
+                hand = Offset(foot.x - 22.5f * wScale, shoulderY - 24f * s + pump),
+                outfit = outfit,
+                s = s,
+                isSunlitSide = true,
+            )
+        } else {
+            drawAthleticArm(
+                shoulder = Offset(foot.x - 12.2f * wScale + leanX * 0.5f, shoulderY + 2f * s),
+                elbow = Offset(foot.x - 15.2f * wScale + leanX * 0.35f - armSwing * 0.30f, shoulderY + (if (p.isSlumped) 14f else 12f) * s + armSwing * 0.28f),
+                hand = Offset(foot.x - 13.8f * wScale + leanX * 0.2f - armSwing * 0.50f, shoulderY + (if (p.isSlumped) 24f else 21f) * s + armSwing * 0.48f),
+                outfit = outfit,
+                s = s,
+                isSunlitSide = true,
+            )
+        }
+
+        // 6. Athletic contoured torso (scaled per player buildScale!)
+        val torsoPath = Path().apply {
+            moveTo(foot.x - 13.5f * wScale + leanX * 0.65f, shoulderY + 1.5f * s)
+            quadraticTo(foot.x + leanX * 0.72f, shoulderY - 3.5f * s, foot.x + 13.5f * wScale + leanX * 0.65f, shoulderY + 1.5f * s)
+            lineTo(foot.x + 10.2f * wScale + leanX * 0.15f, hipY - 2f * s)
+            lineTo(foot.x - 10.2f * wScale + leanX * 0.15f, hipY - 2f * s)
+            close()
+        }
+        drawPath(
+            torsoPath,
+            brush = Brush.horizontalGradient(
+                listOf(outfit.shirtHighlight, outfit.shirtColor, outfit.shirtShade),
+                startX = foot.x - 14f * wScale + leanX * 0.3f,
+                endX = foot.x + 14f * wScale + leanX * 0.3f,
+            ),
+        )
+        drawLine(
+            color = Color(0xFF1A0D07).copy(alpha = 0.2f),
+            start = Offset(foot.x - 8f * wScale + leanX * 0.15f, hipY - 3f * s),
+            end = Offset(foot.x + 8f * wScale + leanX * 0.15f, hipY - 3f * s),
+            strokeWidth = 1.6f * s,
+        )
+        if (outfit.isVest) {
+            drawArc(
+                color = outfit.skinColor,
+                startAngle = 0f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(foot.x - 6.2f * wScale + leanX * 0.62f, shoulderY - 2f * s),
+                size = Size(12.4f * wScale, 9f * s),
+            )
+        } else {
+            drawArc(
+                color = outfit.shirtShade,
+                startAngle = 0f,
+                sweepAngle = 180f,
+                useCenter = false,
+                topLeft = Offset(foot.x - 5.2f * wScale + leanX * 0.62f, shoulderY - 2.2f * s),
+                size = Size(10.4f * wScale, 6f * s),
+                style = Stroke(width = 1.8f * s),
+            )
+        }
+
+        // 7. Front arm: celebrates high in V, waves for ball, droops when slumped, or swings opposite to legs
+        if (isCelebrating) {
+            val pump = sin(p.celebrateAnim * 10f + p.number + 0.6f) * 5.0f * s
+            drawAthleticArm(
+                shoulder = Offset(foot.x + 12.2f * wScale + leanX * 0.45f, shoulderY + 2f * s),
+                elbow = Offset(foot.x + 19.5f * wScale, shoulderY - 9f * s + pump * 0.4f),
+                hand = Offset(foot.x + 22.5f * wScale, shoulderY - 24f * s + pump),
+                outfit = outfit,
+                s = s,
+                isSunlitSide = false,
+            )
+        } else if (p.callingForBall) {
+            val wave = sin(elapsed * 8.5f + p.number) * 4.5f * s
+            drawAthleticArm(
+                shoulder = Offset(foot.x + 12.2f * wScale + leanX * 0.5f, shoulderY + 2f * s),
+                elbow = Offset(foot.x + 17.5f * wScale + wave * 0.4f, shoulderY - 10f * s),
+                hand = Offset(foot.x + 15.2f * wScale + wave, shoulderY - 22f * s),
+                outfit = outfit,
+                s = s,
+                isSunlitSide = false,
+            )
+        } else {
+            drawAthleticArm(
+                shoulder = Offset(foot.x + 12.2f * wScale + leanX * 0.5f, shoulderY + 2f * s),
+                elbow = Offset(foot.x + 15.2f * wScale + leanX * 0.35f + armSwing * 0.30f, shoulderY + (if (p.isSlumped) 14f else 12f) * s - armSwing * 0.28f),
+                hand = Offset(foot.x + 13.8f * wScale + leanX * 0.2f + armSwing * 0.50f, shoulderY + (if (p.isSlumped) 24f else 21f) * s - armSwing * 0.48f),
+                outfit = outfit,
+                s = s,
+                isSunlitSide = false,
+            )
+        }
+
+        // Dash burst ring
+        if (p.dashTimer > 0f) {
+            drawOval(
+                color = SunGold.copy(alpha = 0.48f),
+                topLeft = Offset(foot.x - 21f * wScale, foot.y - 54f * s),
+                size = Size(42f * wScale, 50f * s),
+                style = Stroke(width = 3f * s),
+            )
+        }
+
+        // 8. Neck
+        drawRect(
+            brush = Brush.horizontalGradient(listOf(outfit.skinHighlight, outfit.skinColor, outfit.skinShade)),
+            topLeft = Offset(headCenter.x - 3.6f * wScale, neckY - 3f * s),
+            size = Size(7.2f * wScale, 8f * s),
+        )
+
+        // 9. Head with 3D sunlit skin shading, ears, expressive face & unique hairstyle!
+        drawDetailedHeadAndHair(
+            headCenter = headCenter,
             outfit = outfit,
+            facingX = p.facingX,
+            facingY = p.facingY,
+            elapsed = elapsed,
             s = s,
-            isSunlitSide = false,
-        )
-    } else {
-        drawAthleticArm(
-            shoulder = Offset(foot.x + 12.2f * s + leanX * 0.5f, shoulderY + 2f * s),
-            elbow = Offset(foot.x + 15.8f * s + leanX * 0.35f + armSwing * 0.30f, shoulderY + 12f * s - armSwing * 0.28f),
-            hand = Offset(foot.x + 14.5f * s + leanX * 0.2f + armSwing * 0.50f, shoulderY + 21f * s - armSwing * 0.48f),
-            outfit = outfit,
-            s = s,
-            isSunlitSide = false,
+            isCelebrating = isCelebrating,
+            isSlumped = p.isSlumped,
+            isLunging = p.lungeAnim > 0.1f,
         )
     }
-
-    // Dash burst ring
-    if (p.dashTimer > 0f) {
-        drawOval(
-            color = SunGold.copy(alpha = 0.48f),
-            topLeft = Offset(foot.x - 21f * s, foot.y - 54f * s),
-            size = Size(42f * s, 50f * s),
-            style = Stroke(width = 3f * s),
-        )
-    }
-
-    // 8. Neck
-    drawRect(
-        brush = Brush.horizontalGradient(listOf(outfit.skinHighlight, outfit.skinColor, outfit.skinShade)),
-        topLeft = Offset(headCenter.x - 3.6f * s, neckY - 3f * s),
-        size = Size(7.2f * s, 8f * s),
-    )
-
-    // 9. Head with 3D sunlit skin shading, ears, subtle face features & unique hairstyle!
-    drawDetailedHeadAndHair(headCenter, outfit, p.facingX, p.facingY, elapsed, s)
 
     // 10. Small readable floating name tag above head (tuned for both portrait & landscape)
     val label = p.name
@@ -1330,8 +1378,13 @@ private fun DrawScope.drawAthleticArm(
     val armSkin = if (isSunlitSide) outfit.skinColor else outfit.skinShade
     drawLine(armSkin, shoulder, elbow, 5.0f * s, StrokeCap.Round)
     drawLine(armSkin, elbow, hand, 4.2f * s, StrokeCap.Round)
-    // Hand
-    drawCircle(armSkin, radius = 2.6f * s, center = hand)
+    // Palm + thumb hand silhouette
+    drawOval(armSkin, Offset(hand.x - 2.6f * s, hand.y - 2.9f * s), Size(5.2f * s, 5.8f * s))
+    drawCircle(
+        color = if (isSunlitSide) outfit.skinHighlight else outfit.skinColor,
+        radius = 1.35f * s,
+        center = Offset(hand.x + (if (isSunlitSide) 2.0f else -2.0f) * s, hand.y - 0.5f * s),
+    )
 
     if (!outfit.isVest) {
         val sleeveEnd = Offset(shoulder.x + (elbow.x - shoulder.x) * 0.55f, shoulder.y + (elbow.y - shoulder.y) * 0.55f)
@@ -1352,6 +1405,9 @@ private fun DrawScope.drawDetailedHeadAndHair(
     facingY: Float,
     elapsed: Float,
     s: Float,
+    isCelebrating: Boolean = false,
+    isSlumped: Boolean = false,
+    isLunging: Boolean = false,
 ) {
     val headR = 9.0f * s
 
@@ -1370,14 +1426,65 @@ private fun DrawScope.drawDetailedHeadAndHair(
         center = headCenter,
     )
 
-    // Subtle facial features when player is mostly facing toward camera (facingY > -0.35f)
-    if (facingY > -0.35f) {
+    // Expressive face features when player faces side/toward camera
+    if (facingY > -0.40f) {
         val eyeShiftX = (facingX * 2.2f).coerceIn(-2.2f, 2.2f) * s
-        val eyeY = headCenter.y + 0.8f * s
+        val eyeY = headCenter.y + (if (isSlumped) 1.5f else 0.7f) * s
+        // Subtle eyebrows (furrowed on lunge, raised on celebrate, drooped when slumped)
+        val browTilt = when {
+            isLunging -> 0.8f * s
+            isSlumped -> -0.7f * s
+            else -> 0f
+        }
+        drawLine(
+            outfit.hairColor,
+            Offset(headCenter.x - 4.3f * s + eyeShiftX, eyeY - 2.3f * s - browTilt),
+            Offset(headCenter.x - 1.5f * s + eyeShiftX, eyeY - 2.3f * s + browTilt),
+            1.1f * s,
+            StrokeCap.Round,
+        )
+        drawLine(
+            outfit.hairColor,
+            Offset(headCenter.x + 1.5f * s + eyeShiftX, eyeY - 2.3f * s + browTilt),
+            Offset(headCenter.x + 4.3f * s + eyeShiftX, eyeY - 2.3f * s - browTilt),
+            1.1f * s,
+            StrokeCap.Round,
+        )
+        // Eyes
         drawCircle(Color(0xFF1A100B), radius = 1.15f * s, center = Offset(headCenter.x - 2.9f * s + eyeShiftX, eyeY))
         drawCircle(Color(0xFF1A100B), radius = 1.15f * s, center = Offset(headCenter.x + 2.9f * s + eyeShiftX, eyeY))
-        // Nose/brow subtle shadow
-        drawLine(outfit.skinShade, Offset(headCenter.x + eyeShiftX, eyeY + 0.5f * s), Offset(headCenter.x + eyeShiftX, eyeY + 2.8f * s), 1.0f * s)
+        // Nose shadow
+        drawLine(outfit.skinShade, Offset(headCenter.x + eyeShiftX, eyeY + 0.5f * s), Offset(headCenter.x + eyeShiftX, eyeY + 2.7f * s), 1.0f * s)
+        // Mouth expression
+        val mouthY = eyeY + 4.2f * s
+        if (isCelebrating) {
+            drawArc(
+                color = Color(0xFFFFF8F0),
+                startAngle = 10f,
+                sweepAngle = 160f,
+                useCenter = true,
+                topLeft = Offset(headCenter.x - 2.8f * s + eyeShiftX, mouthY - 1.6f * s),
+                size = Size(5.6f * s, 3.4f * s),
+            )
+        } else if (isSlumped) {
+            drawArc(
+                color = Color(0xFF3E1C11),
+                startAngle = 200f,
+                sweepAngle = 140f,
+                useCenter = false,
+                topLeft = Offset(headCenter.x - 2.2f * s + eyeShiftX, mouthY - 0.5f * s),
+                size = Size(4.4f * s, 2.2f * s),
+                style = Stroke(width = 1.1f * s, cap = StrokeCap.Round),
+            )
+        } else {
+            drawLine(
+                color = Color(0xFF3E1C11).copy(alpha = 0.72f),
+                start = Offset(headCenter.x - 1.8f * s + eyeShiftX, mouthY),
+                end = Offset(headCenter.x + 1.8f * s + eyeShiftX, mouthY),
+                strokeWidth = 1.0f * s,
+                cap = StrokeCap.Round,
+            )
+        }
     }
 
     // Distinct hairstyle per street player!
